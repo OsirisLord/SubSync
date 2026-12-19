@@ -11,7 +11,7 @@ pub mod types;
 pub use hash::{compute_partial_hash, PartialFileHash};
 pub use pairing::{
     calculate_file_similarity, effective_basename, is_reference_media_file, is_subtitle_file,
-    pair_paths, PairingResult,
+    pair_folder, pair_folders, pair_paths, PairingResult,
 };
 pub use types::{
     CoreError, EngineId, OutputEncoding, ProgressEvent, ReferenceKind, SaveMode, SubtitleFormat,

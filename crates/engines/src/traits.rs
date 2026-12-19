@@ -4,7 +4,7 @@
 
 //! Common trait implemented by all synchronization engines.
 
-use autosubsync_core::{EngineId, ReferenceKind, SyncOutcome};
+use autosubsync_core::{EngineId, OutputEncoding, ReferenceKind, SyncOutcome};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use thiserror::Error;
@@ -69,6 +69,7 @@ pub struct SyncRequest {
     pub output_path: PathBuf,
     pub encoding_override: Option<String>,
     pub language_hint: Option<String>,
+    pub output_encoding: OutputEncoding,
     pub custom_args: Vec<String>,
 }
 

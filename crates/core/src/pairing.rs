@@ -4,7 +4,7 @@
 
 //! Pure path-pairing helpers matching `main/pairing.py` behavior.
 
-use crate::types::SubtitleFormat;
+use crate::types::{CoreError, SubtitleFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -159,6 +159,69 @@ pub fn pair_paths(references: &[String], subtitles: &[String]) -> PairingResult 
     }
 }
 
+/// Recursively or non-recursively collect all file paths under `folder`, sorted lexicographically.
+fn scan_dir(folder: &Path, recursive: bool) -> Result<Vec<String>, CoreError> {
+    if !folder.is_dir() {
+        return Err(CoreError::InvalidInput(format!(
+            "Not a directory: {}",
+            folder.display()
+        )));
+    }
+    let mut files = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let path = entry.path();
+            if file_type.is_dir() {
+                if recursive {
+                    pending.push(path);
+                }
+            } else if file_type.is_file() {
+                files.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Pair reference media and subtitle files found in a single folder.
+/// Mirrors `main/pairing.py::pair_folder`.
+pub fn pair_folder(folder: &Path, recursive: bool) -> Result<Vec<(String, String)>, CoreError> {
+    let files = scan_dir(folder, recursive)?;
+    let refs: Vec<String> = files
+        .iter()
+        .filter(|p| is_reference_media_file(p))
+        .cloned()
+        .collect();
+    let subs: Vec<String> = files
+        .iter()
+        .filter(|p| is_subtitle_file(p))
+        .cloned()
+        .collect();
+    Ok(pair_paths(&refs, &subs).pairs)
+}
+
+/// Pair reference media from `video_dir` with subtitles from `subtitle_dir`.
+/// Mirrors `main/pairing.py::pair_folders`.
+pub fn pair_folders(
+    video_dir: &Path,
+    subtitle_dir: &Path,
+    recursive: bool,
+) -> Result<Vec<(String, String)>, CoreError> {
+    let refs: Vec<String> = scan_dir(video_dir, recursive)?
+        .into_iter()
+        .filter(|p| is_reference_media_file(p))
+        .collect();
+    let subs: Vec<String> = scan_dir(subtitle_dir, recursive)?
+        .into_iter()
+        .filter(|p| is_subtitle_file(p))
+        .collect();
+    Ok(pair_paths(&refs, &subs).pairs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +269,58 @@ mod tests {
         assert_eq!(effective_basename("Show_01.mkv"), "Show_01");
         assert_eq!(effective_basename("Friends.101.mp4"), "Friends.101");
         assert_eq!(effective_basename("Show_01.en.srt"), "Show_01");
+    }
+
+    fn touch(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"").unwrap();
+    }
+
+    #[test]
+    fn pairs_files_in_single_folder_and_recurses() {
+        let dir =
+            std::env::temp_dir().join(format!("autosubsync_pair_folder_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        touch(&dir.join("Show.01.mkv"));
+        touch(&dir.join("Show.01.en.srt"));
+        touch(&dir.join("nested/Movie.mp4"));
+        touch(&dir.join("nested/Movie.srt"));
+        touch(&dir.join("notes.txt"));
+
+        let flat = pair_folder(&dir, false).unwrap();
+        let expected = vec![(
+            dir.join("Show.01.mkv").to_string_lossy().into_owned(),
+            dir.join("Show.01.en.srt").to_string_lossy().into_owned(),
+        )];
+        assert_eq!(flat, expected);
+
+        let recursive = pair_folder(&dir, true).unwrap();
+        assert_eq!(recursive.len(), 2);
+        assert!(recursive.iter().any(|(_, s)| s.ends_with("Movie.srt")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pairs_two_folders_and_rejects_non_directory() {
+        let root =
+            std::env::temp_dir().join(format!("autosubsync_pair_folders_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let videos = root.join("videos");
+        let subs = root.join("subs");
+        touch(&videos.join("Episode_02.mkv"));
+        touch(&subs.join("Episode_02.tr.srt"));
+
+        let pairs = pair_folders(&videos, &subs, false).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert!(pairs[0].0.ends_with("Episode_02.mkv"));
+        assert!(pairs[0].1.ends_with("Episode_02.tr.srt"));
+
+        let err = pair_folder(&root.join("missing"), false).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

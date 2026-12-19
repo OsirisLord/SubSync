@@ -2,18 +2,27 @@
 // Copyright (c) 2026 AutoSubSyncRust Contributors
 // Provenance: original — Slint desktop shell wiring UI events to pure-Rust synchronization crate
 
-slint::include_modules!();
+// Generated bindings contain patterns that trip restriction lints; keep the allow scoped.
+mod ui {
+    #![allow(clippy::all)]
+    #![allow(clippy::pedantic)]
+    #![allow(clippy::unwrap_used)]
+    slint::include_modules!();
+}
 
-use autosubsync_core::{EngineId, ProgressEvent, SyncStatus};
+use autosubsync_config::AppConfig;
+use autosubsync_core::{EngineId, OutputEncoding, ProgressEvent, SyncStatus};
 use autosubsync_engines::SyncRequest;
 use autosubsync_synchronization::{classify_reference, spawn_sync};
-use std::path::PathBuf;
+use slint::ComponentHandle;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use ui::MainWindow;
 
-fn default_output(subtitle: &PathBuf) -> PathBuf {
-    let parent = subtitle.parent().unwrap_or_else(|| std::path::Path::new("."));
+fn default_output(subtitle: &Path) -> PathBuf {
+    let parent = subtitle.parent().unwrap_or_else(|| Path::new("."));
     let stem = subtitle
         .file_stem()
         .and_then(|s| s.to_str())
@@ -26,7 +35,25 @@ fn default_output(subtitle: &PathBuf) -> PathBuf {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let config_path = AppConfig::config_path().ok();
+    let initial_config = config_path
+        .as_deref()
+        .and_then(|path| AppConfig::load_from(path).ok())
+        .unwrap_or_default();
+
     let ui = MainWindow::new()?;
+    ui.set_dark_theme(initial_config.dark_theme);
+    ui.set_utf8_bom(initial_config.output_encoding == OutputEncoding::Utf8Bom);
+    ui.set_engine_override(match initial_config.sync_tool.as_str() {
+        "alass" => "alass".into(),
+        "ffsubsync" => "ffsubsync".into(),
+        _ => "Auto".into(),
+    });
+    if let Some(enc) = &initial_config.encoding_override {
+        ui.set_encoding_override(enc.as_str().into());
+    }
+
+    let app_config = Arc::new(Mutex::new(initial_config));
     let cancel_flag = Arc::new(AtomicBool::new(false));
 
     {
@@ -35,7 +62,10 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter(
                     "Media or subtitle",
-                    &["mkv", "mp4", "avi", "mov", "webm", "mp3", "wav", "flac", "srt", "ass", "vtt"],
+                    &[
+                        "mkv", "mp4", "avi", "mov", "webm", "mp3", "wav", "flac", "srt", "ass",
+                        "vtt",
+                    ],
                 )
                 .pick_file()
             {
@@ -50,7 +80,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         ui.on_pick_subtitle(move || {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv"])
+                .add_filter(
+                    "Subtitles",
+                    &["srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv"],
+                )
                 .pick_file()
             {
                 if let Some(w) = ui_handle.upgrade() {
@@ -62,9 +95,18 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let ui_handle = ui.as_weak();
+        let app_config = Arc::clone(&app_config);
+        let config_path = config_path.clone();
         ui.on_toggle_theme(move || {
             if let Some(w) = ui_handle.upgrade() {
-                w.set_dark_theme(!w.get_dark_theme());
+                let dark = !w.get_dark_theme();
+                w.set_dark_theme(dark);
+                if let Ok(mut cfg) = app_config.lock() {
+                    cfg.dark_theme = dark;
+                    if let Some(path) = &config_path {
+                        let _ = cfg.save_to(path);
+                    }
+                }
             }
         });
     }
@@ -79,6 +121,8 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_handle = ui.as_weak();
         let cancel_clone = Arc::clone(&cancel_flag);
+        let app_config = Arc::clone(&app_config);
+        let config_path = config_path.clone();
         ui.on_start_sync(move || {
             let Some(w) = ui_handle.upgrade() else {
                 return;
@@ -92,6 +136,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 _ => None,
             };
             let enc = w.get_encoding_override().trim().to_string();
+            let output_encoding = if w.get_utf8_bom() {
+                OutputEncoding::Utf8Bom
+            } else {
+                OutputEncoding::Utf8
+            };
+            if let Ok(mut cfg) = app_config.lock() {
+                cfg.dark_theme = w.get_dark_theme();
+                cfg.output_encoding = output_encoding.clone();
+                cfg.sync_tool = w.get_engine_override().to_string();
+                cfg.encoding_override = if enc.is_empty() {
+                    None
+                } else {
+                    Some(enc.clone())
+                };
+                if let Some(path) = &config_path {
+                    let _ = cfg.save_to(path);
+                }
+            }
             let req = SyncRequest {
                 reference_kind: classify_reference(&ref_path),
                 reference_path: ref_path,
@@ -99,6 +161,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 output_path: out_path,
                 encoding_override: if enc.is_empty() { None } else { Some(enc) },
                 language_hint: None,
+                output_encoding,
                 custom_args: Vec::new(),
             };
 
@@ -118,13 +181,15 @@ fn main() -> Result<(), slint::PlatformError> {
                         let Some(win) = weak.upgrade() else { return };
                         match evt {
                             ProgressEvent::Percent { percent, stage } => {
-                                win.set_progress(percent as f32 / 100.0);
+                                win.set_progress(f32::from(percent) / 100.0);
                                 win.set_status_text(stage.into());
                             }
                             ProgressEvent::ItemComplete { outcome, .. } => {
                                 let label = match outcome.status {
                                     SyncStatus::Success => format!("Done: {}", outcome.message),
-                                    SyncStatus::NeedsReview => format!("Needs Review: {}", outcome.message),
+                                    SyncStatus::NeedsReview => {
+                                        format!("Needs Review: {}", outcome.message)
+                                    }
                                     SyncStatus::Cancelled => "Cancelled.".into(),
                                     SyncStatus::Failed => format!("Failed: {}", outcome.message),
                                 };

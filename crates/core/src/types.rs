@@ -119,30 +119,56 @@ impl std::fmt::Display for EngineId {
     }
 }
 
+impl std::str::FromStr for EngineId {
+    type Err = CoreError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "alass" => Ok(Self::Alass),
+            "ffsubsync" => Ok(Self::Ffsubsync),
+            "lapse" => Ok(Self::Lapse),
+            "autosubsync" => Ok(Self::Autosubsync),
+            other => Err(CoreError::InvalidInput(format!(
+                "Unknown sync engine: {other}"
+            ))),
+        }
+    }
+}
+
 /// Configurable output encoding mode (ADR-003).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum OutputEncoding {
     /// UTF-8 with BOM (legacy AutoSubSync v6.7 default).
     #[default]
+    #[serde(rename = "utf_8_sig", alias = "utf8_bom")]
     Utf8Bom,
     /// UTF-8 without BOM (preferred by many modern players).
+    #[serde(rename = "utf_8", alias = "utf8")]
     Utf8,
     /// Preserve detected input encoding when possible.
+    #[serde(rename = "same_as_input")]
     SameAsInput,
     /// Do not re-encode output.
+    #[serde(rename = "disabled")]
     Disabled,
 }
 
 /// Output path placement mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum SaveMode {
     #[default]
+    #[serde(rename = "save_next_to_input_subtitle", alias = "same_folder")]
     SameFolder,
+    #[serde(rename = "overwrite_input_subtitle", alias = "overwrite_input")]
     OverwriteInput,
+    #[serde(rename = "save_next_to_video", alias = "next_to_video")]
     NextToVideo,
+    #[serde(
+        rename = "save_next_to_video_with_same_filename",
+        alias = "next_to_video_same_name"
+    )]
     NextToVideoSameName,
+    #[serde(rename = "select_destination_folder", alias = "destination_folder")]
     DestinationFolder,
 }
 

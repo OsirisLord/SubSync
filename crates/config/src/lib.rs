@@ -4,10 +4,11 @@
 
 //! Configuration persistence and lightweight pure-Rust deduplication store (no C SQLite needed).
 
-use autosubsync_core::{EngineId, OutputEncoding, PartialFileHash, SaveMode};
+use autosubsync_core::{OutputEncoding, PartialFileHash, SaveMode};
 use autosubsync_platform::{atomic_write, default_config_dir, portable_data_dir, PlatformError};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -20,41 +21,75 @@ pub enum ConfigError {
     Json(#[from] serde_json::Error),
     #[error("Platform error: {0}")]
     Platform(#[from] PlatformError),
+    #[error("Invalid configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// Persistent application settings.
+/// JSON keys follow the legacy AutoSubSync config names for compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    pub output_encoding: OutputEncoding,
-    pub encoding_override: Option<String>,
-    pub language_hint: Option<String>,
+    /// Preferred sync engine name (`ffsubsync`, `alass`, `lapse`, `autosubsync`, or `auto`).
+    #[serde(rename = "sync_tool")]
+    pub sync_tool: String,
+    /// Where synchronized subtitles are written.
+    #[serde(rename = "automatic_save_location")]
     pub save_mode: SaveMode,
+    /// Destination folder when `save_mode` is `destination_folder`.
+    #[serde(rename = "automatic_save_folder")]
     pub destination_folder: Option<String>,
-    pub preferred_engine: Option<EngineId>,
+    /// Output encoding policy (ADR-003).
+    #[serde(rename = "output_subtitle_encoding")]
+    pub output_encoding: OutputEncoding,
+    /// Optional input encoding override (`windows-1254`, `utf-8`, ...).
+    pub encoding_override: Option<String>,
+    /// Optional chardetng language hint.
+    pub language_hint: Option<String>,
+    /// Desktop always-on-top preference.
+    #[serde(rename = "always_on_top")]
     pub always_on_top: bool,
+    /// Desktop dark theme preference.
     pub dark_theme: bool,
+    /// Portable data-folder mode preference.
     pub portable_mode: bool,
+    /// Use embedded subtitle streams as sync references when available.
+    #[serde(rename = "check_video_for_subtitles")]
     pub auto_extract_embedded_subtitles: bool,
+    /// Skip previously processed reference media during batch runs.
+    #[serde(rename = "skip_previously_processed_videos")]
     pub skip_processed_duplicates: bool,
-    pub custom_engine_args: std::collections::BTreeMap<String, String>,
+    /// Keep extracted embedded subtitles instead of deleting them after sync.
+    #[serde(rename = "keep_extracted_subtitles")]
+    pub keep_extracted_subtitles: bool,
+    /// Prefix output filenames with the selected tool name.
+    #[serde(rename = "add_tool_prefix")]
+    pub add_tool_prefix: bool,
+    /// Custom suffix appended to output filenames.
+    #[serde(rename = "custom_suffix")]
+    pub custom_suffix: String,
+    /// Per-engine additional CLI arguments.
+    pub custom_engine_args: BTreeMap<String, String>,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            sync_tool: "ffsubsync".into(),
+            save_mode: SaveMode::SameFolder,
+            destination_folder: None,
             output_encoding: OutputEncoding::Utf8Bom,
             encoding_override: None,
             language_hint: None,
-            save_mode: SaveMode::SameFolder,
-            destination_folder: None,
-            preferred_engine: None,
             always_on_top: false,
             dark_theme: true,
             portable_mode: false,
             auto_extract_embedded_subtitles: true,
-            skip_processed_duplicates: false,
-            custom_engine_args: std::collections::BTreeMap::new(),
+            skip_processed_duplicates: true,
+            keep_extracted_subtitles: false,
+            add_tool_prefix: false,
+            custom_suffix: String::new(),
+            custom_engine_args: BTreeMap::new(),
         }
     }
 }
@@ -68,12 +103,20 @@ impl AppConfig {
         Ok(default_config_dir()?)
     }
 
+    /// Default config file path (`<active_dir>/config.json`).
+    pub fn config_path() -> Result<PathBuf, ConfigError> {
+        Ok(Self::active_dir()?.join("config.json"))
+    }
+
     /// Load config from `path`, returning defaults if the file does not exist yet.
     pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
         if !path.exists() {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path)?;
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
         Ok(serde_json::from_str(&raw)?)
     }
 
@@ -83,6 +126,71 @@ impl AppConfig {
         atomic_write(path, &json)?;
         Ok(())
     }
+
+    /// Default config represented as a JSON object (used by `assy-cli config`).
+    #[must_use]
+    pub fn default_raw() -> Map<String, Value> {
+        match serde_json::to_value(Self::default()) {
+            Ok(Value::Object(map)) => map,
+            _ => Map::new(),
+        }
+    }
+}
+
+/// Load the raw JSON object from `path`, returning an empty map when absent.
+pub fn load_raw_config(path: &Path) -> Result<Map<String, Value>, ConfigError> {
+    if !path.exists() {
+        return Ok(Map::new());
+    }
+    let raw = std::fs::read_to_string(path)?;
+    if raw.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_str::<Value>(&raw)? {
+        Value::Object(map) => Ok(map),
+        _ => Err(ConfigError::InvalidConfig(
+            "config root must be a JSON object".into(),
+        )),
+    }
+}
+
+/// Persist a raw JSON config object atomically.
+pub fn save_raw_config(path: &Path, map: &Map<String, Value>) -> Result<(), ConfigError> {
+    let bytes = serde_json::to_vec_pretty(&Value::Object(map.clone()))?;
+    atomic_write(path, &bytes)?;
+    Ok(())
+}
+
+/// Merge persisted raw config over the built-in defaults.
+pub fn effective_raw_config(path: &Path) -> Result<Map<String, Value>, ConfigError> {
+    let mut merged = AppConfig::default_raw();
+    for (key, value) in load_raw_config(path)? {
+        merged.insert(key, value);
+    }
+    Ok(merged)
+}
+
+/// Best-effort CLI value parsing: booleans, ints, floats, JSON, else string.
+#[must_use]
+pub fn parse_config_value(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => return Value::Bool(true),
+        "false" | "no" | "off" => return Value::Bool(false),
+        _ => {}
+    }
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return Value::from(i);
+    }
+    if let Ok(f) = trimmed.parse::<f64>() {
+        if let Some(num) = serde_json::Number::from_f64(f) {
+            return Value::Number(num);
+        }
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return value;
+    }
+    Value::String(raw.to_string())
 }
 
 /// Lightweight pure-Rust NDJSON deduplication index replacing C-compiled SQLite `bundled`.
@@ -157,6 +265,7 @@ mod tests {
         let path = dir.path().join("config.json");
         let cfg = AppConfig {
             output_encoding: OutputEncoding::Utf8,
+            sync_tool: "alass".into(),
             encoding_override: Some("windows-1254".into()),
             always_on_top: true,
             ..Default::default()
@@ -164,8 +273,47 @@ mod tests {
         cfg.save_to(&path).unwrap();
         let loaded = AppConfig::load_from(&path).unwrap();
         assert_eq!(loaded.output_encoding, OutputEncoding::Utf8);
+        assert_eq!(loaded.sync_tool, "alass");
         assert_eq!(loaded.encoding_override.as_deref(), Some("windows-1254"));
         assert!(loaded.always_on_top);
+
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["sync_tool"], "alass");
+        assert_eq!(raw["always_on_top"], true);
+    }
+
+    #[test]
+    fn raw_config_merges_defaults_and_accepts_legacy_encoding_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut raw = Map::new();
+        raw.insert(
+            "output_subtitle_encoding".into(),
+            Value::String("utf_8_sig".into()),
+        );
+        raw.insert("sync_tool".into(), Value::String("alass".into()));
+        save_raw_config(&path, &raw).unwrap();
+
+        let effective = effective_raw_config(&path).unwrap();
+        assert_eq!(effective["sync_tool"], "alass");
+        assert_eq!(
+            effective["automatic_save_location"],
+            "save_next_to_input_subtitle"
+        );
+        assert_eq!(effective["output_subtitle_encoding"], "utf_8_sig");
+        assert_eq!(effective["skip_previously_processed_videos"], true);
+        assert!(effective.contains_key("custom_suffix"));
+
+        let typed = AppConfig::load_from(&path).unwrap();
+        assert_eq!(typed.output_encoding, OutputEncoding::Utf8Bom);
+        assert_eq!(typed.sync_tool, "alass");
+    }
+
+    #[test]
+    fn parses_cli_config_values() {
+        assert_eq!(parse_config_value("true"), Value::Bool(true));
+        assert_eq!(parse_config_value("42"), Value::from(42));
+        assert_eq!(parse_config_value("alass"), Value::String("alass".into()));
     }
 
     #[test]

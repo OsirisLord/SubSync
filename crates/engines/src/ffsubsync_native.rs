@@ -12,7 +12,7 @@
 //! 5. Report normalized correlation / peak-to-sidelobe ratio for **"Needs Review"** gating.
 
 use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
-use autosubsync_core::{EngineId, OutputEncoding, SubtitleFormat, SyncOutcome, SyncStatus};
+use autosubsync_core::{EngineId, SubtitleFormat, SyncOutcome, SyncStatus};
 use autosubsync_media::extract_audio_pcm_16k;
 use autosubsync_subtitle::convert::parse_cues;
 use autosubsync_subtitle::encoding::{decode_bytes, encode_text};
@@ -242,7 +242,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
         let best = search_best_offset_and_ratio(&vad, &spans, BIN_MS);
 
         let shifted = shift_subtitle_text(&text, format, best.offset_ms)?;
-        let encoded = encode_text(&shifted, &OutputEncoding::Utf8Bom, in_enc);
+        let encoded = encode_text(&shifted, &req.output_encoding, in_enc);
         std::fs::write(&req.output_path, encoded)?;
 
         let status = if best.confidence_ratio >= MIN_CONFIDENCE_RATIO {

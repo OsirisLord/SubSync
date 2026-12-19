@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 autosubsync-core.workspace = true
 autosubsync-engines.workspace = true
+autosubsync-media.workspace = true
 autosubsync-subtitle.workspace = true
 thiserror.workspace = true
 

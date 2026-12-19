@@ -16,6 +16,10 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 
+pub mod reference;
+
+pub use reference::{prepare_sync_reference, PreparedReference};
+
 /// Infer [`ReferenceKind`] from a file path extension.
 #[must_use]
 pub fn classify_reference(path: &Path) -> ReferenceKind {

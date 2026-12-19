@@ -9,6 +9,7 @@ members = [
     "crates/engines",
     "crates/synchronization",
     "apps/cli",
+    "apps/desktop",
 ]
 
 [workspace.package]
@@ -42,6 +43,7 @@ directories = "6"
 tempfile = "3"
 roxmltree = "0.20"
 rustfft = "6"
+ctrlc = "3"
 
 # Dev / testing
 proptest = "1"
