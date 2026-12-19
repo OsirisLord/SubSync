@@ -58,8 +58,14 @@ mod tests {
         let a = dir.join("a.bin");
         let b = dir.join("b.bin");
         let payload = vec![42u8; HASH_CHUNK_SIZE * 2 + 123];
-        std::fs::File::create(&a).unwrap().write_all(&payload).unwrap();
-        std::fs::File::create(&b).unwrap().write_all(&payload).unwrap();
+        std::fs::File::create(&a)
+            .unwrap()
+            .write_all(&payload)
+            .unwrap();
+        std::fs::File::create(&b)
+            .unwrap()
+            .write_all(&payload)
+            .unwrap();
 
         let ha = compute_partial_hash(&a).unwrap();
         let hb = compute_partial_hash(&b).unwrap();

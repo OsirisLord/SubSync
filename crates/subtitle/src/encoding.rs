@@ -57,7 +57,11 @@ pub fn decode_bytes(
 
 /// Encode subtitle text according to the configured [`OutputEncoding`] policy.
 #[must_use]
-pub fn encode_text(text: &str, mode: &OutputEncoding, input_encoding: &'static Encoding) -> Vec<u8> {
+pub fn encode_text(
+    text: &str,
+    mode: &OutputEncoding,
+    input_encoding: &'static Encoding,
+) -> Vec<u8> {
     let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     match mode {
         OutputEncoding::Utf8Bom => {
@@ -90,8 +94,12 @@ mod tests {
     #[test]
     fn encodes_utf8_with_and_without_bom() {
         let text = "hello";
-        assert!(encode_text(text, &OutputEncoding::Utf8Bom, encoding_rs::UTF_8).starts_with(UTF8_BOM));
-        assert!(!encode_text(text, &OutputEncoding::Utf8, encoding_rs::UTF_8).starts_with(UTF8_BOM));
+        assert!(
+            encode_text(text, &OutputEncoding::Utf8Bom, encoding_rs::UTF_8).starts_with(UTF8_BOM)
+        );
+        assert!(
+            !encode_text(text, &OutputEncoding::Utf8, encoding_rs::UTF_8).starts_with(UTF8_BOM)
+        );
     }
 
     #[test]

@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 autosubsync-core.workspace = true
 autosubsync-subtitle.workspace = true
-autosubsync-config.workspace = true
 autosubsync-media.workspace = true
 autosubsync-engines.workspace = true
 autosubsync-synchronization.workspace = true

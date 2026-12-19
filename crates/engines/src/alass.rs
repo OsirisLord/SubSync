@@ -86,7 +86,11 @@ impl SyncEngine for AlassEngine {
         }
     }
 
-    fn synchronize(&self, req: &SyncRequest, cancel: &AtomicBool) -> Result<SyncOutcome, EngineError> {
+    fn synchronize(
+        &self,
+        req: &SyncRequest,
+        cancel: &AtomicBool,
+    ) -> Result<SyncOutcome, EngineError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }

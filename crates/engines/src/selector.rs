@@ -80,12 +80,26 @@ mod tests {
     }
 
     impl SyncEngine for MockEngine {
-        fn id(&self) -> EngineId { self.id }
-        fn stage(&self) -> &'static str { "mock" }
-        fn capabilities(&self) -> EngineCapabilities { self.caps }
-        fn is_available(&self) -> bool { self.avail }
-        fn availability_detail(&self) -> String { "mock".into() }
-        fn synchronize(&self, _r: &SyncRequest, _c: &AtomicBool) -> Result<SyncOutcome, EngineError> {
+        fn id(&self) -> EngineId {
+            self.id
+        }
+        fn stage(&self) -> &'static str {
+            "mock"
+        }
+        fn capabilities(&self) -> EngineCapabilities {
+            self.caps
+        }
+        fn is_available(&self) -> bool {
+            self.avail
+        }
+        fn availability_detail(&self) -> String {
+            "mock".into()
+        }
+        fn synchronize(
+            &self,
+            _r: &SyncRequest,
+            _c: &AtomicBool,
+        ) -> Result<SyncOutcome, EngineError> {
             Err(EngineError::Cancelled)
         }
     }

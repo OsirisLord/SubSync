@@ -16,7 +16,6 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/OsirisLord/AutoSubSyncRust"
-rust-version = "1.80"
 
 [workspace.dependencies]
 # Internal crates
@@ -41,22 +40,22 @@ chardetng = "0.1"
 regex = "1"
 directories = "6"
 tempfile = "3"
-walkdir = "2"
 roxmltree = "0.20"
 rustfft = "6"
 
 # Dev / testing
 proptest = "1"
-assert_cmd = "2"
-predicates = "3"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
 
 [workspace.lints.clippy]
-all = "warn"
-pedantic = "allow"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "allow", priority = -1 }
 unwrap_used = "warn"
+
+[workspace.metadata.notes]
+note = "autosubsync-config is consumed by apps/desktop"
 
 # Disk-saving dev profile per ADR-005
 [profile.dev]

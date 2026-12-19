@@ -5,9 +5,7 @@
 //! Headless CLI (`assy-cli`) reusing the pure-Rust core crates with `--json` output support.
 
 use anyhow::{Context, Result};
-use autosubsync_core::{
-    pair_paths, EngineId, OutputEncoding, SubtitleFormat, SyncStatus,
-};
+use autosubsync_core::{pair_paths, EngineId, OutputEncoding, SubtitleFormat, SyncStatus};
 use autosubsync_engines::SyncRequest;
 use autosubsync_subtitle::convert::convert_to_srt;
 use autosubsync_subtitle::encoding::{decode_bytes, encode_text};
@@ -122,7 +120,10 @@ enum Commands {
 
 fn default_out_path(input: &Path, suffix: &str, new_ext: Option<&str>) -> PathBuf {
     let parent = input.parent().unwrap_or_else(|| Path::new("."));
-    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("subtitle");
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("subtitle");
     let ext = new_ext
         .or_else(|| input.extension().and_then(|e| e.to_str()))
         .unwrap_or("srt");
@@ -141,7 +142,8 @@ fn main() -> Result<()> {
             lang,
             arg,
         } => {
-            let output_path = output.unwrap_or_else(|| default_out_path(&subtitle, "_synced", None));
+            let output_path =
+                output.unwrap_or_else(|| default_out_path(&subtitle, "_synced", None));
             let req = SyncRequest {
                 reference_kind: classify_reference(&reference),
                 reference_path: reference,
@@ -184,7 +186,10 @@ fn main() -> Result<()> {
                 format!("_{offset_ms}ms")
             };
             let out_path = output.unwrap_or_else(|| default_out_path(&subtitle, &suffix, None));
-            std::fs::write(&out_path, encode_text(&shifted, &output_encoding.into(), in_enc))?;
+            std::fs::write(
+                &out_path,
+                encode_text(&shifted, &output_encoding.into(), in_enc),
+            )?;
             if cli.json {
                 println!(
                     "{}",
@@ -207,7 +212,10 @@ fn main() -> Result<()> {
             let (text, in_enc) = decode_bytes(&raw, encoding.as_deref(), lang.as_deref())?;
             let srt = convert_to_srt(&text, fmt)?;
             let out_path = output.unwrap_or_else(|| default_out_path(&subtitle, "", Some("srt")));
-            std::fs::write(&out_path, encode_text(&srt, &output_encoding.into(), in_enc))?;
+            std::fs::write(
+                &out_path,
+                encode_text(&srt, &output_encoding.into(), in_enc),
+            )?;
             if cli.json {
                 println!(
                     "{}",
@@ -236,7 +244,11 @@ fn main() -> Result<()> {
                     println!(
                         "{:<12} [{}] ({}) {}",
                         info.id,
-                        if info.available { "available" } else { "missing" },
+                        if info.available {
+                            "available"
+                        } else {
+                            "missing"
+                        },
                         info.stage,
                         info.detail
                     );

@@ -6,7 +6,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-autosubsync-core.workspace = true
 autosubsync-platform.workspace = true
 thiserror.workspace = true
 serde.workspace = true

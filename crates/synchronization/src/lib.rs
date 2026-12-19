@@ -36,7 +36,10 @@ pub fn classify_reference(path: &Path) -> ReferenceKind {
 /// Build the default list of compiled engines.
 #[must_use]
 pub fn default_engines() -> Vec<Box<dyn SyncEngine>> {
-    vec![Box::new(AlassEngine::default()), Box::new(NativeFfsubsyncEngine)]
+    vec![
+        Box::new(AlassEngine::default()),
+        Box::new(NativeFfsubsyncEngine),
+    ]
 }
 
 /// Execute a single sync request with automatic engine selection and ordered fallback.

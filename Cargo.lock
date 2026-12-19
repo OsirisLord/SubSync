@@ -72,7 +72,6 @@ name = "assy-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "autosubsync-config",
  "autosubsync-core",
  "autosubsync-engines",
  "autosubsync-media",
@@ -130,7 +129,6 @@ dependencies = [
 name = "autosubsync-media"
 version = "0.1.0"
 dependencies = [
- "autosubsync-core",
  "autosubsync-platform",
  "serde",
  "serde_json",

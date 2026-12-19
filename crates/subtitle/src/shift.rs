@@ -66,7 +66,9 @@ pub fn parse_ass_time(s: &str) -> Option<i64> {
     let h: i64 = parts.next()?.parse().ok()?;
     let m: i64 = parts.next()?.parse().ok()?;
     let sec: i64 = parts.next()?.parse().ok()?;
-    let cs: i64 = format!("{:0<2}", &cs_part[..cs_part.len().min(2)]).parse().ok()?;
+    let cs: i64 = format!("{:0<2}", &cs_part[..cs_part.len().min(2)])
+        .parse()
+        .ok()?;
     Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + cs * 10)
 }
 
@@ -85,7 +87,9 @@ pub fn shift_subtitle_text(
             Ok(shift_ttml_clock_times(text, offset_ms))
         }
         SubtitleFormat::Sbv => Ok(shift_sbv(text, offset_ms)),
-        other => Err(SubtitleError::UnsupportedFormat(other.extension().to_string())),
+        other => Err(SubtitleError::UnsupportedFormat(
+            other.extension().to_string(),
+        )),
     }
 }
 
@@ -98,7 +102,12 @@ fn shift_arrow_times(text: &str, offset_ms: i64, sep: char) -> String {
     re.replace_all(text, |caps: &Captures<'_>| {
         let start = parse_hms_ms(&caps[1]).unwrap_or(0) + offset_ms;
         let end = parse_hms_ms(&caps[3]).unwrap_or(0) + offset_ms;
-        format!("{}{}{}", format_hms_ms(start, sep), &caps[2], format_hms_ms(end, sep))
+        format!(
+            "{}{}{}",
+            format_hms_ms(start, sep),
+            &caps[2],
+            format_hms_ms(end, sep)
+        )
     })
     .into_owned()
 }
@@ -112,7 +121,13 @@ fn shift_ass(text: &str, offset_ms: i64) -> String {
     re.replace_all(text, |caps: &Captures<'_>| {
         let start = parse_ass_time(&caps[2]).unwrap_or(0) + offset_ms;
         let end = parse_ass_time(&caps[4]).unwrap_or(0) + offset_ms;
-        format!("{}{}{}{}", &caps[1], format_ass_time(start), &caps[3], format_ass_time(end))
+        format!(
+            "{}{}{}{}",
+            &caps[1],
+            format_ass_time(start),
+            &caps[3],
+            format_ass_time(end)
+        )
     })
     .into_owned()
 }

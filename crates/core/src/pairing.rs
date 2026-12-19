@@ -64,7 +64,9 @@ pub fn effective_basename(file_path: &str) -> String {
 fn normalized_stem(name: &str) -> String {
     effective_basename(name)
         .to_lowercase()
-        .trim_matches(|c: char| matches!(c, '.' | '-' | '_' | ' ' | '[' | ']' | '(' | ')' | '{' | '}'))
+        .trim_matches(|c: char| {
+            matches!(c, '.' | '-' | '_' | ' ' | '[' | ']' | '(' | ')' | '{' | '}')
+        })
         .to_string()
 }
 

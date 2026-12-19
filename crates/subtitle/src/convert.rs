@@ -31,7 +31,9 @@ pub fn parse_cues(text: &str, format: SubtitleFormat) -> Result<Vec<SubtitleCue>
         SubtitleFormat::Ass | SubtitleFormat::Ssa => Ok(parse_ass_cues(text)),
         SubtitleFormat::Sub => Ok(parse_microdvd_cues(text)),
         SubtitleFormat::Ttml | SubtitleFormat::Dfxp | SubtitleFormat::Itt => parse_ttml_cues(text),
-        other => Err(SubtitleError::UnsupportedFormat(other.extension().to_string())),
+        other => Err(SubtitleError::UnsupportedFormat(
+            other.extension().to_string(),
+        )),
     }
 }
 
@@ -100,7 +102,9 @@ fn parse_ass_cues(text: &str) -> Vec<SubtitleCue> {
         if fields.len() < 10 {
             continue;
         }
-        if let (Some(start_ms), Some(end_ms)) = (parse_ass_time(fields[1]), parse_ass_time(fields[2])) {
+        if let (Some(start_ms), Some(end_ms)) =
+            (parse_ass_time(fields[1]), parse_ass_time(fields[2]))
+        {
             let body = strip_ass_overrides(fields[9]);
             if !body.trim().is_empty() {
                 cues.push(SubtitleCue {
@@ -151,7 +155,11 @@ fn parse_ttml_time(val: &str) -> Option<i64> {
         return num.trim().parse::<f64>().ok().map(|x| x.round() as i64);
     }
     if let Some(num) = v.strip_suffix('s') {
-        return num.trim().parse::<f64>().ok().map(|x| (x * 1000.0).round() as i64);
+        return num
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|x| (x * 1000.0).round() as i64);
     }
     if let Some(num) = v.strip_suffix('t') {
         // Default TTML tickRate = 10_000_000 ticks/sec.
@@ -168,14 +176,21 @@ fn parse_ttml_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
     let doc = roxmltree::Document::parse(text)
         .map_err(|e| SubtitleError::Parse(format!("Invalid TTML/DFXP XML: {e}")))?;
     let mut cues = Vec::new();
-    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "p") {
+    for node in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "p")
+    {
         let Some(begin) = node.attribute("begin").and_then(parse_ttml_time) else {
             continue;
         };
         let end = node
             .attribute("end")
             .and_then(parse_ttml_time)
-            .or_else(|| node.attribute("dur").and_then(parse_ttml_time).map(|d| begin + d))
+            .or_else(|| {
+                node.attribute("dur")
+                    .and_then(parse_ttml_time)
+                    .map(|d| begin + d)
+            })
             .unwrap_or(begin + 2000);
         let mut body = String::new();
         for child in node.descendants() {

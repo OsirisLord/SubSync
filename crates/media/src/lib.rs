@@ -64,7 +64,8 @@ pub fn codec_to_extension(codec: &str) -> Option<&'static str> {
 
 /// Probe embedded subtitle streams and container duration using `ffprobe`.
 pub fn probe_subtitles(video_path: &Path) -> Result<ProbeResult, MediaError> {
-    let ffprobe = find_on_path("ffprobe").ok_or_else(|| MediaError::ToolMissing("ffprobe".into()))?;
+    let ffprobe =
+        find_on_path("ffprobe").ok_or_else(|| MediaError::ToolMissing("ffprobe".into()))?;
     let output = silent_command(ffprobe)
         .args([
             "-v",
@@ -205,8 +206,10 @@ pub fn extract_audio_pcm_16k(video_path: &Path) -> Result<Vec<i16>, MediaError> 
 
     let samples = output
         .stdout
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| i16::from_le_bytes(b))
         .collect();
     Ok(samples)
 }
@@ -224,7 +227,7 @@ mod tests {
             ],
             "format": {"duration": "3600.5"}
         }"#;
-        let probe = parse_ffprobe_json(json).unwrap();
+        let probe = parse_ffprobe_json(json).expect("valid ffprobe json");
         assert_eq!(probe.streams.len(), 2);
         assert_eq!(probe.duration_sec, Some(3600.5));
         assert!(probe.streams[0].is_extractable());

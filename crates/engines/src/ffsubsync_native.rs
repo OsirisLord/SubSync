@@ -213,15 +213,20 @@ impl SyncEngine for NativeFfsubsyncEngine {
         }
     }
 
-    fn synchronize(&self, req: &SyncRequest, cancel: &AtomicBool) -> Result<SyncOutcome, EngineError> {
+    fn synchronize(
+        &self,
+        req: &SyncRequest,
+        cancel: &AtomicBool,
+    ) -> Result<SyncOutcome, EngineError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
         let started = Instant::now();
-        let format = SubtitleFormat::from_path(&req.subtitle_path)
-            .ok_or_else(|| autosubsync_subtitle::SubtitleError::UnsupportedFormat(
+        let format = SubtitleFormat::from_path(&req.subtitle_path).ok_or_else(|| {
+            autosubsync_subtitle::SubtitleError::UnsupportedFormat(
                 req.subtitle_path.display().to_string(),
-            ))?;
+            )
+        })?;
         let raw = std::fs::read(&req.subtitle_path)?;
         let (text, in_enc) = decode_bytes(
             &raw,
@@ -273,10 +278,10 @@ mod tests {
         let mut reference = vec![0.0f32; 1000];
         let mut sub = vec![0.0f32; 1000];
         // Speech bursts at 200..250 and 500..540 in reference; shifted 35 bins early in sub.
-        for i in 200..250 { reference[i] = 1.0; }
-        for i in 500..540 { reference[i] = 1.0; }
-        for i in 165..215 { sub[i] = 1.0; }
-        for i in 465..505 { sub[i] = 1.0; }
+        reference[200..250].fill(1.0);
+        reference[500..540].fill(1.0);
+        sub[165..215].fill(1.0);
+        sub[465..505].fill(1.0);
 
         let (lag, _peak, conf) = cross_correlate_offset_bins(&reference, &sub);
         assert_eq!(lag, 35);
@@ -286,8 +291,8 @@ mod tests {
     #[test]
     fn searches_offset_and_reports_ms() {
         let mut ref_vad = vec![0.0f32; 500];
-        for i in 150..180 { ref_vad[i] = 1.0; }
-        for i in 300..330 { ref_vad[i] = 1.0; }
+        ref_vad[150..180].fill(1.0);
+        ref_vad[300..330].fill(1.0);
         // Sub cues placed 200ms (20 bins) earlier than ref_vad.
         let cues = vec![(1300, 1600), (2800, 3100)];
         let m = search_best_offset_and_ratio(&ref_vad, &cues, BIN_MS);

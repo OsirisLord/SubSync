@@ -15,7 +15,10 @@ pub enum EngineError {
     #[error("Engine {0} is not available on this system")]
     Unavailable(EngineId),
     #[error("Incompatible reference kind {ref_kind:?} for engine {engine}")]
-    Incompatible { engine: EngineId, ref_kind: ReferenceKind },
+    Incompatible {
+        engine: EngineId,
+        ref_kind: ReferenceKind,
+    },
     #[error("Operation cancelled")]
     Cancelled,
     #[error("I/O error: {0}")]
@@ -76,7 +79,11 @@ pub trait SyncEngine: Send + Sync {
     fn capabilities(&self) -> EngineCapabilities;
     fn is_available(&self) -> bool;
     fn availability_detail(&self) -> String;
-    fn synchronize(&self, req: &SyncRequest, cancel: &AtomicBool) -> Result<SyncOutcome, EngineError>;
+    fn synchronize(
+        &self,
+        req: &SyncRequest,
+        cancel: &AtomicBool,
+    ) -> Result<SyncOutcome, EngineError>;
 
     fn info(&self) -> EngineInfo {
         EngineInfo {
