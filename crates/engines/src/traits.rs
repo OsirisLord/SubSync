@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Provenance: original — shared SyncEngine trait and capability model
+
+//! Common trait implemented by all synchronization engines.
+
+use autosubsync_core::{EngineId, ReferenceKind, SyncOutcome};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use thiserror::Error;
+
+/// Errors raised while probing or executing a synchronization engine.
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error("Engine {0} is not available on this system")]
+    Unavailable(EngineId),
+    #[error("Incompatible reference kind {ref_kind:?} for engine {engine}")]
+    Incompatible { engine: EngineId, ref_kind: ReferenceKind },
+    #[error("Operation cancelled")]
+    Cancelled,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Subtitle error: {0}")]
+    Subtitle(#[from] autosubsync_subtitle::SubtitleError),
+    #[error("Media error: {0}")]
+    Media(#[from] autosubsync_media::MediaError),
+    #[error("Engine execution failed: {0}")]
+    Failed(String),
+}
+
+/// Capabilities declared by a synchronization engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineCapabilities {
+    pub supports_video_ref: bool,
+    pub supports_audio_ref: bool,
+    pub supports_subtitle_ref: bool,
+    pub supports_framerate_search: bool,
+}
+
+impl EngineCapabilities {
+    #[must_use]
+    pub fn supports(self, kind: ReferenceKind) -> bool {
+        match kind {
+            ReferenceKind::Video => self.supports_video_ref,
+            ReferenceKind::Audio => self.supports_audio_ref,
+            ReferenceKind::Subtitle => self.supports_subtitle_ref,
+        }
+    }
+}
+
+/// Availability and metadata summary for CLI/GUI inspection.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EngineInfo {
+    pub id: EngineId,
+    pub available: bool,
+    pub stage: &'static str,
+    pub detail: String,
+}
+
+/// Parameters passed to a [`SyncEngine`] execution.
+#[derive(Debug, Clone)]
+pub struct SyncRequest {
+    pub reference_path: PathBuf,
+    pub reference_kind: ReferenceKind,
+    pub subtitle_path: PathBuf,
+    pub output_path: PathBuf,
+    pub encoding_override: Option<String>,
+    pub language_hint: Option<String>,
+    pub custom_args: Vec<String>,
+}
+
+/// Common interface for all native and optional synchronization engines.
+pub trait SyncEngine: Send + Sync {
+    fn id(&self) -> EngineId;
+    fn stage(&self) -> &'static str;
+    fn capabilities(&self) -> EngineCapabilities;
+    fn is_available(&self) -> bool;
+    fn availability_detail(&self) -> String;
+    fn synchronize(&self, req: &SyncRequest, cancel: &AtomicBool) -> Result<SyncOutcome, EngineError>;
+
+    fn info(&self) -> EngineInfo {
+        EngineInfo {
+            id: self.id(),
+            available: self.is_available(),
+            stage: self.stage(),
+            detail: self.availability_detail(),
+        }
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "autosubsync-subtitle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+autosubsync-core.workspace = true
+thiserror.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
+regex.workspace = true
+roxmltree.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

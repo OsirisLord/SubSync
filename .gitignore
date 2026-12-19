@@ -44,3 +44,6 @@ build_tools/
 input/
 output/
 desktop/
+# Rust build artifacts
+target/
+

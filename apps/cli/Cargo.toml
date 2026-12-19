@@ -1,0 +1,25 @@
+[package]
+name = "assy-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "assy-cli"
+path = "src/main.rs"
+
+[dependencies]
+autosubsync-core.workspace = true
+autosubsync-subtitle.workspace = true
+autosubsync-config.workspace = true
+autosubsync-media.workspace = true
+autosubsync-engines.workspace = true
+autosubsync-synchronization.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

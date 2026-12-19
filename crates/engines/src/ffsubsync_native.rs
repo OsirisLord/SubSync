@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Provenance: original — Stage 2 native ffsubsync-style engine implemented from published FFT cross-correlation algorithm (no upstream code translated)
+
+//! Stage 2 native Rust `ffsubsync`-style synchronization engine using pure-Rust `rustfft`.
+//!
+//! Pipeline:
+//! 1. Extract mono 16 kHz PCM (`ffmpeg` fallback covers AC3/DTS/all containers).
+//! 2. Compute frame-level energy VAD activity signal (Silero via `tract`/`ort` benchmark planned).
+//! 3. Rasterize subtitle cues onto the same time grid.
+//! 4. Cross-correlate using `rustfft` and search standard cinema/PAL/NTSC framerate ratios.
+//! 5. Report normalized correlation / peak-to-sidelobe ratio for **"Needs Review"** gating.
+
+use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
+use autosubsync_core::{EngineId, OutputEncoding, SubtitleFormat, SyncOutcome, SyncStatus};
+use autosubsync_media::extract_audio_pcm_16k;
+use autosubsync_subtitle::convert::parse_cues;
+use autosubsync_subtitle::encoding::{decode_bytes, encode_text};
+use autosubsync_subtitle::shift::shift_subtitle_text;
+use rustfft::{num_complex::Complex, FftPlanner};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+/// Default VAD/grid bin duration in milliseconds.
+pub const BIN_MS: usize = 10;
+const SAMPLE_RATE_HZ: usize = 16_000;
+const SAMPLES_PER_BIN: usize = SAMPLE_RATE_HZ * BIN_MS / 1000; // 160 samples per 10 ms bin
+const MIN_CONFIDENCE_RATIO: f32 = 2.0;
+
+/// Result of searching lag + framerate ratio.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignalMatch {
+    pub offset_ms: i64,
+    pub framerate_scale: f64,
+    pub peak_score: f32,
+    pub confidence_ratio: f32,
+}
+
+/// Compute a simple frame-level energy VAD binary activity signal (baseline backend).
+#[must_use]
+pub fn compute_energy_vad(pcm_16k: &[i16]) -> Vec<f32> {
+    if pcm_16k.is_empty() {
+        return Vec::new();
+    }
+    let energies: Vec<f32> = pcm_16k
+        .chunks(SAMPLES_PER_BIN)
+        .map(|chunk| {
+            let sum_sq: f64 = chunk.iter().map(|&s| (s as f64) * (s as f64)).sum();
+            (sum_sq / chunk.len().max(1) as f64).sqrt() as f32
+        })
+        .collect();
+
+    let mean = energies.iter().copied().sum::<f32>() / energies.len().max(1) as f32;
+    let threshold = (mean * 0.65).max(150.0);
+    energies
+        .into_iter()
+        .map(|e| if e >= threshold { 1.0 } else { 0.0 })
+        .collect()
+}
+
+/// Rasterize subtitle cue intervals onto a binary grid with `bin_ms` resolution.
+#[must_use]
+pub fn rasterize_cues(cues: &[(i64, i64)], total_bins: usize, bin_ms: usize) -> Vec<f32> {
+    let mut grid = vec![0.0f32; total_bins];
+    if total_bins == 0 || bin_ms == 0 {
+        return grid;
+    }
+    for &(start_ms, end_ms) in cues {
+        let s = (start_ms.max(0) as usize) / bin_ms;
+        let e = ((end_ms.max(start_ms) as usize) / bin_ms).min(total_bins.saturating_sub(1));
+        if s < total_bins {
+            for slot in &mut grid[s..=e] {
+                *slot = 1.0;
+            }
+        }
+    }
+    grid
+}
+
+/// Compute lag (in bins) maximizing cross-correlation between `reference` and `sub` via `rustfft`.
+/// Positive lag means `sub` starts *earlier* than `reference` (shift `sub` forward by `+lag * bin_ms`).
+#[must_use]
+pub fn cross_correlate_offset_bins(reference: &[f32], sub: &[f32]) -> (i64, f32, f32) {
+    if reference.is_empty() || sub.is_empty() {
+        return (0, 0.0, 0.0);
+    }
+    let n = (reference.len() + sub.len()).next_power_of_two();
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(n);
+    let ifft = planner.plan_fft_inverse(n);
+
+    let mut a: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); n];
+    let mut b: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); n];
+    for (i, &v) in reference.iter().enumerate() {
+        a[i].re = v;
+    }
+    for (i, &v) in sub.iter().enumerate() {
+        b[i].re = v;
+    }
+
+    fft.process(&mut a);
+    fft.process(&mut b);
+    for (x, y) in a.iter_mut().zip(b.iter()) {
+        *x *= y.conj();
+    }
+    ifft.process(&mut a);
+
+    let mut best_idx = 0usize;
+    let mut best_val = f32::NEG_INFINITY;
+    let mut sum_abs = 0.0f64;
+    for (i, c) in a.iter().enumerate() {
+        let v = c.re / n as f32;
+        sum_abs += v.abs() as f64;
+        if v > best_val {
+            best_val = v;
+            best_idx = i;
+        }
+    }
+    let mean_abs = (sum_abs / n.max(1) as f64) as f32;
+    let confidence = if mean_abs > 1e-6 {
+        best_val / mean_abs
+    } else {
+        0.0
+    };
+
+    let signed_lag = if best_idx <= n / 2 {
+        best_idx as i64
+    } else {
+        best_idx as i64 - n as i64
+    };
+    (signed_lag, best_val, confidence)
+}
+
+/// Search global offset across standard cinema/PAL/NTSC framerate ratios.
+#[must_use]
+pub fn search_best_offset_and_ratio(
+    reference_vad: &[f32],
+    cues_ms: &[(i64, i64)],
+    bin_ms: usize,
+) -> SignalMatch {
+    const RATIOS: &[f64] = &[
+        1.0,
+        24.0 / 23.976,
+        23.976 / 24.0,
+        25.0 / 23.976,
+        23.976 / 25.0,
+        25.0 / 24.0,
+        24.0 / 25.0,
+    ];
+
+    let mut best = SignalMatch {
+        offset_ms: 0,
+        framerate_scale: 1.0,
+        peak_score: f32::NEG_INFINITY,
+        confidence_ratio: 0.0,
+    };
+
+    for &scale in RATIOS {
+        let scaled: Vec<(i64, i64)> = cues_ms
+            .iter()
+            .map(|&(s, e)| {
+                (
+                    (s as f64 * scale).round() as i64,
+                    (e as f64 * scale).round() as i64,
+                )
+            })
+            .collect();
+        let sub_grid = rasterize_cues(&scaled, reference_vad.len(), bin_ms);
+        let (lag_bins, peak, conf) = cross_correlate_offset_bins(reference_vad, &sub_grid);
+        if peak > best.peak_score {
+            best = SignalMatch {
+                offset_ms: lag_bins * bin_ms as i64,
+                framerate_scale: scale,
+                peak_score: peak,
+                confidence_ratio: conf,
+            };
+        }
+    }
+    best
+}
+
+/// Pure-Rust Stage 2 synchronization engine (uses `ffmpeg` fallback for audio extraction).
+#[derive(Debug, Default)]
+pub struct NativeFfsubsyncEngine;
+
+impl SyncEngine for NativeFfsubsyncEngine {
+    fn id(&self) -> EngineId {
+        EngineId::Ffsubsync
+    }
+
+    fn stage(&self) -> &'static str {
+        "stage-2-native"
+    }
+
+    fn capabilities(&self) -> EngineCapabilities {
+        EngineCapabilities {
+            supports_video_ref: true,
+            supports_audio_ref: true,
+            supports_subtitle_ref: false,
+            supports_framerate_search: true,
+        }
+    }
+
+    fn is_available(&self) -> bool {
+        autosubsync_platform::find_on_path("ffmpeg").is_some()
+    }
+
+    fn availability_detail(&self) -> String {
+        if self.is_available() {
+            "native rustfft engine ready (ffmpeg audio decoder fallback available)".into()
+        } else {
+            "requires ffmpeg on PATH for audio decoding fallback".into()
+        }
+    }
+
+    fn synchronize(&self, req: &SyncRequest, cancel: &AtomicBool) -> Result<SyncOutcome, EngineError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
+        let started = Instant::now();
+        let format = SubtitleFormat::from_path(&req.subtitle_path)
+            .ok_or_else(|| autosubsync_subtitle::SubtitleError::UnsupportedFormat(
+                req.subtitle_path.display().to_string(),
+            ))?;
+        let raw = std::fs::read(&req.subtitle_path)?;
+        let (text, in_enc) = decode_bytes(
+            &raw,
+            req.encoding_override.as_deref(),
+            req.language_hint.as_deref(),
+        )?;
+        let cues = parse_cues(&text, format)?;
+        let spans: Vec<(i64, i64)> = cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
+
+        let pcm = extract_audio_pcm_16k(&req.reference_path)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
+        let vad = compute_energy_vad(&pcm);
+        let best = search_best_offset_and_ratio(&vad, &spans, BIN_MS);
+
+        let shifted = shift_subtitle_text(&text, format, best.offset_ms)?;
+        let encoded = encode_text(&shifted, &OutputEncoding::Utf8Bom, in_enc);
+        std::fs::write(&req.output_path, encoded)?;
+
+        let status = if best.confidence_ratio >= MIN_CONFIDENCE_RATIO {
+            SyncStatus::Success
+        } else {
+            SyncStatus::NeedsReview
+        };
+
+        Ok(SyncOutcome {
+            status,
+            engine: Some(EngineId::Ffsubsync),
+            output_path: Some(req.output_path.display().to_string()),
+            message: format!(
+                "Native FFT sync offset {:+} ms (scale {:.4}, conf {:.2})",
+                best.offset_ms, best.framerate_scale, best.confidence_ratio
+            ),
+            offset_ms: Some(best.offset_ms),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            fallback_used: false,
+            reason: "rustfft cross-correlation over energy VAD".into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fft_recovers_known_positive_offset_exactly() {
+        let mut reference = vec![0.0f32; 1000];
+        let mut sub = vec![0.0f32; 1000];
+        // Speech bursts at 200..250 and 500..540 in reference; shifted 35 bins early in sub.
+        for i in 200..250 { reference[i] = 1.0; }
+        for i in 500..540 { reference[i] = 1.0; }
+        for i in 165..215 { sub[i] = 1.0; }
+        for i in 465..505 { sub[i] = 1.0; }
+
+        let (lag, _peak, conf) = cross_correlate_offset_bins(&reference, &sub);
+        assert_eq!(lag, 35);
+        assert!(conf > 2.0, "expected strong confidence, got {conf}");
+    }
+
+    #[test]
+    fn searches_offset_and_reports_ms() {
+        let mut ref_vad = vec![0.0f32; 500];
+        for i in 150..180 { ref_vad[i] = 1.0; }
+        for i in 300..330 { ref_vad[i] = 1.0; }
+        // Sub cues placed 200ms (20 bins) earlier than ref_vad.
+        let cues = vec![(1300, 1600), (2800, 3100)];
+        let m = search_best_offset_and_ratio(&ref_vad, &cues, BIN_MS);
+        assert_eq!(m.offset_ms, 200);
+        assert!((m.framerate_scale - 1.0).abs() < 1e-6);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "autosubsync-engines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+autosubsync-core.workspace = true
+autosubsync-subtitle.workspace = true
+autosubsync-media.workspace = true
+autosubsync-platform.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+rustfft.workspace = true
+
+[lints]
+workspace = true
