@@ -4,26 +4,22 @@
 
 //! Headless CLI (`assy-cli`) reusing the pure-Rust core crates with `--json` output support.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use autosubsync_config::{
     effective_raw_config, load_raw_config, parse_config_value, save_raw_config, AppConfig,
     DedupStore,
 };
 use autosubsync_core::{
     compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths, EngineId,
-    OutputEncoding, PartialFileHash, SubtitleFormat, SyncOutcome, SyncStatus,
+    OutputEncoding, PartialFileHash, SaveMode, SyncOutcome, SyncStatus,
 };
-use autosubsync_engines::SyncRequest;
-use autosubsync_subtitle::convert::convert_to_srt;
-use autosubsync_subtitle::encoding::{decode_bytes, encode_text};
-use autosubsync_subtitle::shift::shift_subtitle_text;
-use autosubsync_synchronization::{
-    classify_reference, default_engines, prepare_sync_reference, run_sync,
+use autosubsync_jobs::{
+    configured_engine, convert_file, execute_sync, shift_file, SyncJobOptions, TextJobOptions,
 };
+use autosubsync_synchronization::default_engines;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Parser)]
@@ -79,6 +75,38 @@ impl From<OutputEncodingArg> for OutputEncoding {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum SaveModeArg {
+    #[value(name = "save_next_to_input_subtitle", alias = "same-folder")]
+    SameFolder,
+    #[value(name = "overwrite_input_subtitle", alias = "overwrite-input")]
+    OverwriteInput,
+    #[value(name = "save_next_to_video", alias = "next-to-video")]
+    NextToVideo,
+    #[value(
+        name = "save_next_to_video_with_same_filename",
+        alias = "next-to-video-same-name"
+    )]
+    NextToVideoSameName,
+    #[value(name = "save_to_desktop", alias = "desktop")]
+    Desktop,
+    #[value(name = "select_destination_folder", alias = "destination-folder")]
+    DestinationFolder,
+}
+
+impl From<SaveModeArg> for SaveMode {
+    fn from(v: SaveModeArg) -> Self {
+        match v {
+            SaveModeArg::SameFolder => Self::SameFolder,
+            SaveModeArg::OverwriteInput => Self::OverwriteInput,
+            SaveModeArg::NextToVideo => Self::NextToVideo,
+            SaveModeArg::NextToVideoSameName => Self::NextToVideoSameName,
+            SaveModeArg::Desktop => Self::Desktop,
+            SaveModeArg::DestinationFolder => Self::DestinationFolder,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Automatically synchronize a subtitle file against a video, audio, or reference subtitle.
@@ -104,6 +132,12 @@ enum Commands {
         /// Prefix the output filename with the tool name.
         #[arg(long)]
         prefix: bool,
+        /// Output save location mode (overrides config).
+        #[arg(long, value_enum)]
+        save_mode: Option<SaveModeArg>,
+        /// Destination folder for `select_destination_folder` save mode.
+        #[arg(long)]
+        save_folder: Option<PathBuf>,
         /// Use a matching embedded subtitle stream as the sync reference.
         #[arg(long, conflicts_with = "no_embedded_subtitles")]
         embedded_subtitles: bool,
@@ -254,13 +288,7 @@ fn resolve_engine(cli_engine: Option<EngineArg>, cfg: &AppConfig) -> Result<Opti
     if let Some(engine) = cli_engine {
         return Ok(Some(engine.into()));
     }
-    let configured = cfg.sync_tool.trim();
-    if configured.is_empty() || configured.eq_ignore_ascii_case("auto") {
-        return Ok(None);
-    }
-    Ok(Some(EngineId::from_str(configured).with_context(|| {
-        format!("invalid sync_tool in config: {configured}")
-    })?))
+    configured_engine(cfg).map_err(anyhow::Error::new)
 }
 
 fn default_out_path(input: &Path, suffix: &str, new_ext: Option<&str>) -> PathBuf {
@@ -275,66 +303,11 @@ fn default_out_path(input: &Path, suffix: &str, new_ext: Option<&str>) -> PathBu
     parent.join(format!("{stem}{suffix}.{ext}"))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_output_path(
-    input: &Path,
-    explicit_output: Option<&Path>,
-    output_dir: Option<&Path>,
-    cfg: &AppConfig,
-    suffix: Option<&str>,
-    prefix: bool,
-    engine_name: &str,
-) -> PathBuf {
-    if let Some(path) = explicit_output {
-        return path.to_path_buf();
-    }
-    let effective_suffix = suffix
-        .map(str::to_string)
-        .or_else(|| (!cfg.custom_suffix.is_empty()).then(|| cfg.custom_suffix.clone()))
-        .unwrap_or_else(|| "_synced".into());
-    let base = if let Some(dir) = output_dir {
-        dir.join(input.file_name().unwrap_or_default())
-    } else if cfg.save_mode == autosubsync_core::SaveMode::DestinationFolder {
-        match &cfg.destination_folder {
-            Some(dir) if !dir.is_empty() => {
-                Path::new(dir).join(input.file_name().unwrap_or_default())
-            }
-            _ => input.to_path_buf(),
-        }
-    } else {
-        input.to_path_buf()
-    };
-    let mut out = default_out_path(&base, &effective_suffix, None);
-    if prefix {
-        let file_name = out
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("subtitle.srt")
-            .to_string();
-        out.set_file_name(format!("{engine_name}_{file_name}"));
-    }
-    out
-}
-
 fn json_value_to_plain(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
-}
-
-/// Re-encode the output subtitle according to the configured policy (ADR-003).
-fn apply_output_encoding(input: &Path, output: &Path, mode: &OutputEncoding) -> Result<()> {
-    if matches!(mode, OutputEncoding::Disabled) {
-        return Ok(());
-    }
-    let input_raw = std::fs::read(input)?;
-    let (_, input_encoding) = decode_bytes(&input_raw, None, None)?;
-    let output_raw = std::fs::read(output)?;
-    let (output_text, _) = decode_bytes(&output_raw, None, None)?;
-    let encoded = encode_text(&output_text, mode, input_encoding);
-    std::fs::write(output, encoded)?;
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -350,80 +323,46 @@ fn handle_sync(
     output_encoding: Option<OutputEncodingArg>,
     suffix: Option<String>,
     prefix: bool,
+    save_mode: Option<SaveModeArg>,
+    save_folder: Option<PathBuf>,
     embedded_subtitles: bool,
     no_embedded_subtitles: bool,
     custom_args: Vec<String>,
 ) -> Result<i32> {
-    if !reference.exists() {
-        bail!("Reference not found: {}", reference.display());
-    }
-    if !subtitle.exists() {
-        bail!("Subtitle not found: {}", subtitle.display());
-    }
     let engine_override = resolve_engine(engine, cfg)?;
-    let output_encoding_mode: OutputEncoding = output_encoding
-        .map(Into::into)
-        .unwrap_or_else(|| cfg.output_encoding.clone());
-    let effective_prefix = prefix || cfg.add_tool_prefix;
-    let engine_name = engine_override
-        .map(|e| e.as_str().to_string())
-        .unwrap_or_else(|| cfg.sync_tool.clone());
-
-    let out_path = compute_output_path(
-        &subtitle,
-        output.as_deref(),
-        None,
-        cfg,
-        suffix.as_deref(),
-        effective_prefix,
-        &engine_name,
-    );
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-
-    let embedded_enabled = if embedded_subtitles {
-        true
+    let embedded = if embedded_subtitles {
+        Some(true)
     } else if no_embedded_subtitles {
-        false
+        Some(false)
     } else {
-        cfg.auto_extract_embedded_subtitles
+        None
+    };
+    let opts = SyncJobOptions {
+        explicit_output: output,
+        suffix,
+        add_tool_prefix: prefix.then_some(true),
+        save_mode: save_mode.map(Into::into),
+        destination_folder: save_folder.map(|p| p.to_string_lossy().into_owned()),
+        encoding_override: encoding,
+        language_hint: lang,
+        output_encoding: output_encoding.map(Into::into),
+        embedded_subtitles: embedded,
+        custom_args,
+        ..Default::default()
     };
     let cancel = AtomicBool::new(false);
-    let reference_output_dir = out_path.parent().unwrap_or_else(|| Path::new("."));
-    let prepared = prepare_sync_reference(
+    let result = execute_sync(
+        cfg,
         &reference,
         &subtitle,
-        reference_output_dir,
-        embedded_enabled,
+        engine_override,
+        &opts,
         &cancel,
-    );
-
-    let req = SyncRequest {
-        reference_kind: classify_reference(&prepared.effective_reference),
-        reference_path: prepared.effective_reference.clone(),
-        subtitle_path: subtitle.clone(),
-        output_path: out_path.clone(),
-        encoding_override: encoding.or_else(|| cfg.encoding_override.clone()),
-        language_hint: lang.or_else(|| cfg.language_hint.clone()),
-        output_encoding: output_encoding_mode.clone(),
-        custom_args,
-    };
-    let outcome = run_sync(&req, engine_override, &cancel, None);
-    prepared.cleanup(cfg.keep_extracted_subtitles);
-
-    let ok = matches!(
-        outcome.status,
-        SyncStatus::Success | SyncStatus::NeedsReview
-    );
-    if ok {
-        if let Err(err) = apply_output_encoding(&subtitle, &out_path, &output_encoding_mode) {
-            eprintln!("warning: failed to apply output encoding: {err}");
-        }
-    }
-
+        None,
+    )
+    .map_err(anyhow::Error::new)?;
+    let outcome = &result.outcome;
+    let ok = result.ok();
     if cli.json {
         let value = json!({
             "ok": ok,
@@ -434,7 +373,7 @@ fn handle_sync(
             "message": outcome.message,
             "elapsed_ms": outcome.elapsed_ms,
             "cancelled": outcome.status == SyncStatus::Cancelled,
-            "needs_review": outcome.status == SyncStatus::NeedsReview,
+            "needs_review": result.needs_review,
             "status": outcome.status,
         });
         println!("{}", serde_json::to_string(&value)?);
@@ -444,7 +383,7 @@ fn handle_sync(
             outcome.output_path.as_deref().unwrap_or("<none>"),
             outcome.elapsed_ms
         );
-        if outcome.status == SyncStatus::NeedsReview {
+        if result.needs_review {
             eprintln!("warning: Result needs review (low-confidence match)");
         }
     } else {
@@ -452,7 +391,6 @@ fn handle_sync(
     }
     Ok(if ok { 0 } else { 1 })
 }
-
 #[allow(clippy::too_many_arguments)]
 fn handle_batch(
     cli: &Cli,
@@ -528,9 +466,6 @@ fn handle_batch(
     }
 
     let engine_override = resolve_engine(engine, cfg)?;
-    let output_encoding_mode: OutputEncoding = output_encoding
-        .map(Into::into)
-        .unwrap_or_else(|| cfg.output_encoding.clone());
     let skip = if skip_processed {
         true
     } else if no_skip_processed {
@@ -545,22 +480,19 @@ fn handle_batch(
     } else {
         skip
     };
-    let embedded_enabled = if embedded_subtitles {
-        true
-    } else if no_embedded_subtitles {
-        false
-    } else {
-        cfg.auto_extract_embedded_subtitles
-    };
-    let engine_name = engine_override
-        .map(|e| e.as_str().to_string())
-        .unwrap_or_else(|| cfg.sync_tool.clone());
-    let effective_prefix = if prefix {
-        true
+    let add_tool_prefix = if prefix {
+        Some(true)
     } else if no_prefix {
-        false
+        Some(false)
     } else {
-        cfg.add_tool_prefix
+        None
+    };
+    let embedded = if embedded_subtitles {
+        Some(true)
+    } else if no_embedded_subtitles {
+        Some(false)
+    } else {
+        None
     };
 
     let data_dir = config_path
@@ -619,48 +551,73 @@ fn handle_batch(
             }
         }
 
-        let out_path = compute_output_path(
-            &subtitle,
-            None,
-            output_dir.as_deref(),
-            cfg,
-            suffix.as_deref(),
-            effective_prefix,
-            &engine_name,
-        );
+        let opts = SyncJobOptions {
+            output_dir: output_dir.clone(),
+            suffix: suffix.clone(),
+            add_tool_prefix,
+            encoding_override: encoding.clone(),
+            language_hint: lang.clone(),
+            output_encoding: output_encoding.map(Into::into),
+            embedded_subtitles: embedded,
+            ..Default::default()
+        };
         let cancel = AtomicBool::new(false);
-        let ref_output_dir = out_path.parent().unwrap_or_else(|| Path::new("."));
-        let prepared = prepare_sync_reference(
+        let result = match execute_sync(
+            cfg,
             &reference,
             &subtitle,
-            ref_output_dir,
-            embedded_enabled,
+            engine_override,
+            &opts,
             &cancel,
-        );
-        let req = SyncRequest {
-            reference_kind: classify_reference(&prepared.effective_reference),
-            reference_path: prepared.effective_reference.clone(),
-            subtitle_path: subtitle.clone(),
-            output_path: out_path.clone(),
-            encoding_override: encoding.clone().or_else(|| cfg.encoding_override.clone()),
-            language_hint: lang.clone().or_else(|| cfg.language_hint.clone()),
-            output_encoding: output_encoding_mode.clone(),
-            custom_args: Vec::new(),
-        };
-        let outcome = run_sync(&req, engine_override, &cancel, None);
-        prepared.cleanup(cfg.keep_extracted_subtitles);
-
-        let ok = matches!(
-            outcome.status,
-            SyncStatus::Success | SyncStatus::NeedsReview
-        );
-        let needs_review = outcome.status == SyncStatus::NeedsReview;
-        if ok {
-            if let Err(err) = apply_output_encoding(&subtitle, &out_path, &output_encoding_mode) {
-                eprintln!("warning: failed to apply output encoding: {err}");
+            None,
+        ) {
+            Ok(result) => result,
+            Err(err) => {
+                failed_count += 1;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&json!({
+                            "ok": false,
+                            "skipped": false,
+                            "input": subtitle,
+                            "reference": reference,
+                            "output": Value::Null,
+                            "message": err.to_string(),
+                            "needs_review": false,
+                        }))?
+                    );
+                } else {
+                    eprintln!("[{index}/{total}] failed: {err}");
+                }
+                if !continue_on_error {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "summary": {
+                                    "total": total,
+                                    "ok": ok_count,
+                                    "failed": failed_count,
+                                    "skipped": skipped_count,
+                                    "needs_review": review_count,
+                                    "aborted": true,
+                                }
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Aborting batch on first failure (use --continue-on-error)");
+                    }
+                    return Ok(1);
+                }
+                continue;
             }
+        };
+        let outcome = &result.outcome;
+        let ok = result.ok();
+        if ok {
             ok_count += 1;
-            if needs_review {
+            if result.needs_review {
                 review_count += 1;
             }
             if mark && reference_is_media {
@@ -675,7 +632,14 @@ fn handle_batch(
         }
 
         if cli.json {
-            let line = batch_json_line(ok, false, &subtitle, &reference, &outcome, needs_review);
+            let line = batch_json_line(
+                ok,
+                false,
+                &subtitle,
+                &reference,
+                outcome,
+                result.needs_review,
+            );
             println!("{}", serde_json::to_string(&line)?);
         } else if ok {
             println!(
@@ -683,6 +647,9 @@ fn handle_batch(
                 outcome.output_path.as_deref().unwrap_or("<none>"),
                 outcome.elapsed_ms
             );
+            if result.needs_review {
+                eprintln!("warning: needs review");
+            }
         } else {
             eprintln!("[{index}/{total}] failed: {}", outcome.message);
         }
@@ -732,7 +699,6 @@ fn handle_batch(
     }
     Ok(if failed_count == 0 { 0 } else { 1 })
 }
-
 fn batch_json_line(
     ok: bool,
     skipped: bool,
@@ -840,6 +806,8 @@ fn run(cli: &Cli) -> Result<i32> {
             output_encoding,
             suffix,
             prefix,
+            save_mode,
+            save_folder,
             embedded_subtitles,
             no_embedded_subtitles,
             arg,
@@ -857,6 +825,8 @@ fn run(cli: &Cli) -> Result<i32> {
                 *output_encoding,
                 suffix.clone(),
                 *prefix,
+                *save_mode,
+                save_folder.clone(),
                 *embedded_subtitles,
                 *no_embedded_subtitles,
                 arg.clone(),
@@ -870,14 +840,7 @@ fn run(cli: &Cli) -> Result<i32> {
             lang,
             output_encoding,
         } => {
-            if !subtitle.exists() {
-                bail!("Subtitle not found: {}", subtitle.display());
-            }
-            let fmt = SubtitleFormat::from_path(subtitle)
-                .with_context(|| format!("Unsupported subtitle format: {}", subtitle.display()))?;
-            let raw = std::fs::read(subtitle)?;
-            let (text, in_enc) = decode_bytes(&raw, encoding.as_deref(), lang.as_deref())?;
-            let shifted = shift_subtitle_text(&text, fmt, *offset_ms)?;
+            let (_, cfg) = load_config(cli.config_file.as_deref())?;
             let suffix = if *offset_ms >= 0 {
                 format!("_+{offset_ms}ms")
             } else {
@@ -886,23 +849,26 @@ fn run(cli: &Cli) -> Result<i32> {
             let out_path = output
                 .clone()
                 .unwrap_or_else(|| default_out_path(subtitle, &suffix, None));
-            std::fs::write(
-                &out_path,
-                encode_text(&shifted, &(*output_encoding).into(), in_enc),
-            )?;
+            let opts = TextJobOptions {
+                encoding_override: encoding.clone(),
+                language_hint: lang.clone(),
+                output_encoding: Some((*output_encoding).into()),
+            };
+            let res = shift_file(&cfg, subtitle, *offset_ms, &out_path, &opts)
+                .map_err(anyhow::Error::new)?;
             if cli.json {
                 println!(
                     "{}",
                     serde_json::to_string(&json!({
                         "ok": true,
                         "input": subtitle,
-                        "output": out_path,
+                        "output": res.output_path,
                         "milliseconds": offset_ms,
                         "message": "shifted",
                     }))?
                 );
             } else {
-                println!("Shifted {offset_ms:+} ms -> {}", out_path.display());
+                println!("Shifted {offset_ms:+} ms -> {}", res.output_path.display());
             }
             Ok(0)
         }
@@ -913,32 +879,27 @@ fn run(cli: &Cli) -> Result<i32> {
             lang,
             output_encoding,
         } => {
-            if !subtitle.exists() {
-                bail!("Subtitle not found: {}", subtitle.display());
-            }
-            let fmt = SubtitleFormat::from_path(subtitle)
-                .with_context(|| format!("Unsupported subtitle format: {}", subtitle.display()))?;
-            let raw = std::fs::read(subtitle)?;
-            let (text, in_enc) = decode_bytes(&raw, encoding.as_deref(), lang.as_deref())?;
-            let srt = convert_to_srt(&text, fmt)?;
+            let (_, cfg) = load_config(cli.config_file.as_deref())?;
             let out_path = output
                 .clone()
                 .unwrap_or_else(|| default_out_path(subtitle, "", Some("srt")));
-            std::fs::write(
-                &out_path,
-                encode_text(&srt, &(*output_encoding).into(), in_enc),
-            )?;
+            let opts = TextJobOptions {
+                encoding_override: encoding.clone(),
+                language_hint: lang.clone(),
+                output_encoding: Some((*output_encoding).into()),
+            };
+            let res = convert_file(&cfg, subtitle, &out_path, &opts).map_err(anyhow::Error::new)?;
             if cli.json {
                 println!(
                     "{}",
                     serde_json::to_string(&json!({
                         "ok": true,
                         "input": subtitle,
-                        "output": out_path,
+                        "output": res.output_path,
                     }))?
                 );
             } else {
-                println!("Converted -> {}", out_path.display());
+                println!("Converted -> {}", res.output_path.display());
             }
             Ok(0)
         }

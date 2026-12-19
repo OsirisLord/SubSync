@@ -1,36 +1,29 @@
-# Slim, headless image for autonomous pipeline use of AutoSubSync.
-# Contains only what the CLI needs - no X11, VNC, or Qt display deps.
-# main/cli.py is engineered to not load PyQt6 QtWidgets/QtGui at runtime,
-# so the slim image works even though PyQt6 is still a transitive install dep.
+# Headless CLI image for AutoSubSyncRust.
+# Multi-stage pure-Rust build; the runtime image contains only the CLI binary
+# plus ffmpeg/ffprobe (media inspection, embedded subtitles, audio extraction).
+# Bundled alass-cli is optional: mount or copy a Linux alass-cli binary next to
+# the CLI or onto PATH to enable the alass engine (other engines still work).
 
-# --- Builder stage: compile native deps (webrtcvad etc.) ---
-FROM python:3.11-slim-bookworm AS builder
+# --- Builder stage ---
+FROM rust:1-bookworm AS builder
 
-ENV PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /src
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-    && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY apps ./apps
 
-WORKDIR /app
-COPY pyproject.toml README.md ./
-COPY main ./main
-RUN python -m pip install --prefix=/install .
+RUN cargo build --release --locked -p assy-cli
 
-# --- Runtime stage: just glibc + libstdc++ + the installed wheels ---
-FROM python:3.11-slim-bookworm
-
-ENV PYTHONUNBUFFERED=1
+# --- Runtime stage ---
+FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
-        libstdc++6 \
-        libglib2.0-0 \
+        ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /install /usr/local
+COPY --from=builder /src/target/release/assy-cli /usr/local/bin/assy-cli
 
 WORKDIR /data
 VOLUME ["/data"]

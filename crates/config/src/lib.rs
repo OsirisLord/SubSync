@@ -51,6 +51,37 @@ pub struct AppConfig {
     pub always_on_top: bool,
     /// Desktop dark theme preference.
     pub dark_theme: bool,
+    /// Desktop theme preference (`system`, `dark`, `light`).
+    pub theme: String,
+    /// Where manually shifted subtitles are written.
+    #[serde(rename = "manual_save_location")]
+    pub manual_save_mode: SaveMode,
+    /// Destination folder for manual shift when `manual_save_mode` is `DestinationFolder`.
+    #[serde(rename = "manual_save_folder")]
+    pub manual_destination_folder: Option<String>,
+    /// Create `backup_<name>` copies before overwriting an existing subtitle.
+    #[serde(rename = "backup_subtitles_before_overwriting")]
+    pub backup_before_overwrite: bool,
+    /// Prefix manually shifted filenames with `+Nms_` / `-Nms_`.
+    #[serde(rename = "add_ms_prefix_to_filename")]
+    pub add_ms_prefix: bool,
+    /// Check for updates at startup (notify-only, ADR-004).
+    #[serde(rename = "check_updates_startup")]
+    pub check_updates_startup: bool,
+    /// Keep converted temporary substitution files.
+    #[serde(rename = "keep_converted_subtitles")]
+    pub keep_converted_subtitles: bool,
+    /// Keep converted temporary audio files.
+    #[serde(rename = "keep_converted_audio_files")]
+    pub keep_converted_audio_files: bool,
+    /// Sync extracted embedded tracks against audio instead of reusing subtitle reference.
+    #[serde(rename = "sync_extracted_tracks_against_audio")]
+    pub sync_extracted_tracks_against_audio: bool,
+    /// Keep per-run log records.
+    #[serde(rename = "keep_log_records")]
+    pub keep_log_records: bool,
+    /// Library folders saved for batch loading.
+    pub library_folders: Vec<String>,
     /// Portable data-folder mode preference.
     pub portable_mode: bool,
     /// Use embedded subtitle streams as sync references when available.
@@ -83,6 +114,17 @@ impl Default for AppConfig {
             language_hint: None,
             always_on_top: false,
             dark_theme: true,
+            theme: "system".into(),
+            manual_save_mode: SaveMode::SameFolder,
+            manual_destination_folder: None,
+            backup_before_overwrite: true,
+            add_ms_prefix: true,
+            check_updates_startup: true,
+            keep_converted_subtitles: false,
+            keep_converted_audio_files: false,
+            sync_extracted_tracks_against_audio: true,
+            keep_log_records: true,
+            library_folders: Vec::new(),
             portable_mode: false,
             auto_extract_embedded_subtitles: true,
             skip_processed_duplicates: true,

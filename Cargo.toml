@@ -1,4 +1,4 @@
-[workspace]
+﻿[workspace]
 resolver = "2"
 members = [
     "crates/core",
@@ -8,6 +8,7 @@ members = [
     "crates/media",
     "crates/engines",
     "crates/synchronization",
+    "crates/jobs",
     "apps/cli",
     "apps/desktop",
 ]
@@ -27,6 +28,7 @@ autosubsync-platform = { path = "crates/platform" }
 autosubsync-media = { path = "crates/media" }
 autosubsync-engines = { path = "crates/engines" }
 autosubsync-synchronization = { path = "crates/synchronization" }
+autosubsync-jobs = { path = "crates/jobs" }
 
 # Pure-Rust core dependencies (avoid unnecessary C/C++ builds locally)
 thiserror = "2"
@@ -56,10 +58,6 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 unwrap_used = "warn"
 
-[workspace.metadata.notes]
-note = "autosubsync-config is consumed by apps/desktop"
-
-# Disk-saving dev profile per ADR-005
 [profile.dev]
 debug = "line-tables-only"
 

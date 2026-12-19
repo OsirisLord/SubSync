@@ -330,6 +330,7 @@ dependencies = [
  "autosubsync-config",
  "autosubsync-core",
  "autosubsync-engines",
+ "autosubsync-jobs",
  "autosubsync-media",
  "autosubsync-subtitle",
  "autosubsync-synchronization",
@@ -563,6 +564,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -589,6 +591,20 @@ dependencies = [
  "autosubsync-subtitle",
  "rustfft",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "autosubsync-jobs"
+version = "0.1.0"
+dependencies = [
+ "autosubsync-config",
+ "autosubsync-core",
+ "autosubsync-engines",
+ "autosubsync-platform",
+ "autosubsync-subtitle",
+ "autosubsync-synchronization",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

@@ -1,72 +1,38 @@
-# Git and version control
+﻿# Build artifacts and VCS metadata
 .git
 .gitignore
-.gitattributes
-
-# Docker files
-Dockerfile
-docker-compose.yml
-.dockerignore
-
-# Documentation (exclude specific files, keep README.md, LICENSE, CHANGELOG)
-DOCKER.md
-
-# Python cache and virtual environments
+.github
+target/
+**/target/
+dist/
+packaging/
+docs/
+images/
+tests/
+main/
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-.venv/
-venv/
-env/
+*.exe
+*.zip
+*.tar.gz
 
-# IDE and editor files
+# Docker files
+Dockerfile
+Dockerfile.cli
+docker-compose.yml
+.dockerignore
+
+# IDE / OS files
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
-
-# OS generated files
 .DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
 Thumbs.db
-
-# Logs
 *.log
-
-# Build artifacts
-build.py
-build.spec
-*.exe
-*.dmg
-*.app
 
 # Input/output directories
 input/
 output/
 desktop/
-
-# Scripts
-run-docker.sh
-run-docker.bat
+data/

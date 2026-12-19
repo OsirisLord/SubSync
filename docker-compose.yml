@@ -1,19 +1,22 @@
-version: '3.8'
+﻿# AutoSubSyncRust Docker Compose
+# Default service: desktop GUI via noVNC on http://localhost:6080
+# CLI service (profile "cli"): docker compose run --rm assy-cli sync REF SUB
 
 services:
   autosubsync:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: autosubsync-desktop
     container_name: autosubsync
     ports:
       - "6080:6080"  # Web VNC interface
       - "5900:5900"  # VNC port (optional)
     volumes:
-      - $PWD/input:/app/input       # Mount for input files
-      - ./output:/app/output     # Mount for output files
-      - $PWD/desktop:/home/autosubsync/Desktop  # Desktop directory
+      - ./input:/data/input
+      - ./output:/data/output
     environment:
       - DISPLAY=:0
-      - QT_QPA_PLATFORM=xcb
     restart: unless-stopped
 
   # Headless CLI image for autonomous pipelines.
@@ -25,5 +28,5 @@ services:
       dockerfile: Dockerfile.cli
     image: autosubsync-cli
     volumes:
-      - $PWD:/data
-    profiles: ["cli"]   # only spun up when explicitly invoked
+      - ./data:/data
+    profiles: ["cli"]

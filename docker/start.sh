@@ -1,16 +1,13 @@
-#!/bin/bash
+﻿#!/bin/bash
+set -e
 
-# Create necessary directories
 mkdir -p /var/log/supervisor
 mkdir -p /home/autosubsync/.config
 mkdir -p /home/autosubsync/Desktop
-
-# Set up the display
-export DISPLAY=:0
-
-# Change ownership of log directory
-chown -R autosubsync:autosubsync /home/autosubsync
+mkdir -p /tmp/runtime-autosubsync
+chown -R autosubsync:autosubsync /home/autosubsync /tmp/runtime-autosubsync
+chmod 700 /tmp/runtime-autosubsync
 chown -R root:root /var/log/supervisor
 
-# Start supervisor as root
+export DISPLAY=:0
 exec supervisord -c /etc/supervisor/conf.d/supervisord.conf

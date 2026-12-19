@@ -168,8 +168,41 @@ pub enum SaveMode {
         alias = "next_to_video_same_name"
     )]
     NextToVideoSameName,
+    #[serde(rename = "save_to_desktop")]
+    Desktop,
     #[serde(rename = "select_destination_folder", alias = "destination_folder")]
     DestinationFolder,
+}
+
+impl SaveMode {
+    /// Parse a legacy JSON config save-location label.
+    #[must_use]
+    pub fn from_legacy_label(label: &str) -> Option<Self> {
+        match label.trim() {
+            "save_next_to_input_subtitle" | "same_folder" => Some(Self::SameFolder),
+            "overwrite_input_subtitle" | "overwrite_input" => Some(Self::OverwriteInput),
+            "save_next_to_video" | "next_to_video" => Some(Self::NextToVideo),
+            "save_next_to_video_with_same_filename" | "next_to_video_same_name" => {
+                Some(Self::NextToVideoSameName)
+            }
+            "save_to_desktop" => Some(Self::Desktop),
+            "select_destination_folder" | "destination_folder" => Some(Self::DestinationFolder),
+            _ => None,
+        }
+    }
+
+    /// Legacy JSON config label for this save mode.
+    #[must_use]
+    pub fn legacy_label(self) -> &'static str {
+        match self {
+            Self::SameFolder => "save_next_to_input_subtitle",
+            Self::OverwriteInput => "overwrite_input_subtitle",
+            Self::NextToVideo => "save_next_to_video",
+            Self::NextToVideoSameName => "save_next_to_video_with_same_filename",
+            Self::Desktop => "save_to_desktop",
+            Self::DestinationFolder => "select_destination_folder",
+        }
+    }
 }
 
 /// Final disposition of a sync operation.

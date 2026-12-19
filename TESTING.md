@@ -1,20 +1,39 @@
 # Testing AutoSubSyncRust
 
-## Rust Workspace Tests
+## Quality Gates
+
+Run from the workspace root (Windows PowerShell, MinGW on `PATH`):
+
 ```powershell
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+$env:Path = "C:\mingw64\bin;$env:Path"
+$env:CARGO_TARGET_DIR = "C:\asr-target"
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
-## Golden Fixtures & Parity Thresholds
-- `tests/fixtures/pairing_golden.json` — captured directly from legacy `main/pairing.py`.
-- `tests/fixtures/sample.srt`, `sample.vtt`, `sample_microdvd.sub`, `sample.ass`.
-- Parity thresholds:
-  - Manual shift: **±0 ms** (±1 ms frame rounding for MicroDVD).
-  - Format conversion → SRT: exact cue count, timestamps **±1 ms**.
-  - File pairing: **100%** exact match against `pairing_golden.json`.
-  - Sync engines: offset within **±50 ms** of legacy baseline on ≥95% of real corpus items.
+CI runs the same gates plus release builds for `x86_64-pc-windows-gnu` and
+`x86_64-pc-windows-msvc`; the MSVC release workflow also runs them for tags.
 
-## Legacy Python Baseline Triage
-See [docs/migration/phase-0-triage.md](docs/migration/phase-0-triage.md) for the breakdown of the 44 environment/dependency mismatches in the legacy Python suite.
+## Parity Fixtures and Thresholds
+
+The legacy Python implementation in `main/` is the behavioural parity oracle (read-only, not built).
+
+- `tests/fixtures/pairing_golden.json` — captured from legacy `main/pairing.py`.
+- `tests/fixtures/sample.srt`, `sample.vtt`, `sample.ass`, `sample_microdvd.sub` — format fixtures.
+- Golden hash vectors live in `crates/core/src/hash.rs` and cover the legacy partial SHA-256
+  formula for file sizes `0`, `1`, `65535`, `65536`, `65537`, `131072`, `131073`, `139387`.
+- CLI integration tests live in `apps/cli/tests/cli.rs` and cover config persistence, sync/batch
+  JSON output, shift/convert, embedded-subtitle flows, and exit codes.
+
+Parity thresholds:
+
+- Manual shift: exact milliseconds (±1 ms frame rounding for MicroDVD).
+- Format conversion to SRT: exact cue count, timestamps within ±1 ms.
+- File pairing: 100% exact match against `pairing_golden.json`.
+- Legacy partial hash: exact digest match on golden vectors.
+
+## Legacy Python Baseline
+
+`docs/migration/phase-0-triage.md` records the original legacy test-suite triage. The Rust suite
+uses native unit/integration tests and does not invoke Python.

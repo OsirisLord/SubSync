@@ -63,22 +63,42 @@ pub fn silent_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-/// Locate an executable name on `PATH`.
+/// Resolve the current user's desktop directory, when the OS reports one.
+#[must_use]
+pub fn user_desktop_dir() -> Option<PathBuf> {
+    directories::UserDirs::new().and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
+}
+
+/// Locate an executable or bundled tool. Searches beside the running binary
+/// (and its conventional `resources`/`bin` subfolders) before `PATH`.
 #[must_use]
 pub fn find_on_path(executable: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(executable);
-        if candidate.is_file() {
-            return Some(candidate);
+    let file_names: Vec<String> =
+        if cfg!(windows) && !executable.to_ascii_lowercase().ends_with(".exe") {
+            vec![format!("{executable}.exe"), executable.to_string()]
+        } else {
+            vec![executable.to_string()]
+        };
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            search_dirs.push(dir.to_path_buf());
+            search_dirs.push(dir.join("resources"));
+            search_dirs.push(dir.join("resources").join("bin"));
+            search_dirs.push(dir.join("resources").join("ffmpeg-bin"));
+            search_dirs.push(dir.join("resources").join("alass-bin"));
         }
-        #[cfg(windows)]
-        {
-            if !executable.to_ascii_lowercase().ends_with(".exe") {
-                let with_exe = dir.join(format!("{executable}.exe"));
-                if with_exe.is_file() {
-                    return Some(with_exe);
-                }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        search_dirs.extend(std::env::split_paths(&path_var));
+    }
+
+    for dir in search_dirs {
+        for name in &file_names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
