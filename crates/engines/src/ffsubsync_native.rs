@@ -67,11 +67,9 @@ pub fn rasterize_cues(cues: &[(i64, i64)], total_bins: usize, bin_ms: usize) -> 
     }
     for &(start_ms, end_ms) in cues {
         let s = (start_ms.max(0) as usize) / bin_ms;
-        let e = ((end_ms.max(start_ms) as usize) / bin_ms).min(total_bins.saturating_sub(1));
-        if s < total_bins {
-            for slot in &mut grid[s..=e] {
-                *slot = 1.0;
-            }
+        let e = ((end_ms.max(start_ms) as usize) / bin_ms).min(total_bins);
+        if s < e {
+            grid[s..e].fill(1.0);
         }
     }
     grid
