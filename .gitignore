@@ -43,7 +43,7 @@ build_tools/
 # Input/output directories
 input/
 output/
-desktop/
+/desktop/
 # Rust build artifacts
 target/
 

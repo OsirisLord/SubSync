@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Provenance: original — minimalist one-click Slint UI (Fluent-style look-alike, not native WinUI 3)
+
+import { Button, CheckBox, ComboBox, LineEdit, ProgressIndicator, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export component MainWindow inherits Window {
+    title: "AutoSubSyncRust";
+    preferred-width: 560px;
+    preferred-height: 520px;
+    min-width: 440px;
+    min-height: 400px;
+
+    in-out property <string> reference-path: "";
+    in-out property <string> subtitle-path: "";
+    in-out property <string> status-text: "Select a video/audio/subtitle reference and subtitle file.";
+    in-out property <float> progress: 0.0;
+    in-out property <bool> is-running: false;
+    in-out property <bool> show-advanced: false;
+    in-out property <bool> show-about: false;
+    in-out property <bool> dark-theme: true;
+    in-out property <string> engine-override: "Auto";
+    in-out property <string> encoding-override: "";
+    in-out property <bool> utf8-bom: true;
+
+    callback pick-reference();
+    callback pick-subtitle();
+    callback start-sync();
+    callback cancel-sync();
+    callback toggle-theme();
+
+    VerticalBox {
+        padding: 20px;
+        spacing: 14px;
+
+        // Header
+        HorizontalBox {
+            Text {
+                text: "AutoSubSyncRust";
+                font-size: 20px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: root.dark-theme ? "Light" : "Dark";
+                clicked => { root.toggle-theme(); }
+            }
+            Button {
+                text: "About";
+                clicked => { root.show-about = !root.show-about; }
+            }
+        }
+
+        // File selection card
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #66666644;
+            VerticalBox {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalBox {
+                    spacing: 8px;
+                    LineEdit {
+                        placeholder-text: "Reference (video, audio, or reference subtitle)";
+                        text: root.reference-path;
+                        read-only: true;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Browse...";
+                        enabled: !root.is-running;
+                        clicked => { root.pick-reference(); }
+                    }
+                }
+                HorizontalBox {
+                    spacing: 8px;
+                    LineEdit {
+                        placeholder-text: "Subtitle file to synchronize (.srt, .ass, .vtt, .sub, .ttml)";
+                        text: root.subtitle-path;
+                        read-only: true;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Browse...";
+                        enabled: !root.is-running;
+                        clicked => { root.pick-subtitle(); }
+                    }
+                }
+            }
+        }
+
+        // Primary one-click SYNC action
+        HorizontalBox {
+            spacing: 10px;
+            Button {
+                text: root.is-running ? "SYNCING..." : "SYNC";
+                primary: true;
+                min-height: 44px;
+                horizontal-stretch: 1;
+                enabled: !root.is-running && root.reference-path != "" && root.subtitle-path != "";
+                clicked => { root.start-sync(); }
+            }
+            if root.is-running : Button {
+                text: "Cancel";
+                min-height: 44px;
+                clicked => { root.cancel-sync(); }
+            }
+        }
+
+        // Progress & status feedback
+        ProgressIndicator {
+            progress: root.progress;
+            height: 8px;
+        }
+        Text {
+            text: root.status-text;
+            wrap: word-wrap;
+        }
+
+        // Progressive disclosure: optional Advanced Settings
+        CheckBox {
+            text: "Advanced Settings";
+            checked <=> root.show-advanced;
+        }
+
+        if root.show-advanced : VerticalBox {
+            spacing: 8px;
+            HorizontalBox {
+                Text { text: "Engine:"; vertical-alignment: center; }
+                ComboBox {
+                    model: ["Auto", "alass", "ffsubsync"];
+                    current-value <=> root.engine-override;
+                }
+            }
+            HorizontalBox {
+                Text { text: "Encoding override:"; vertical-alignment: center; }
+                LineEdit {
+                    placeholder-text: "e.g. windows-1252, windows-1254 (blank = auto)";
+                    text <=> root.encoding-override;
+                    horizontal-stretch: 1;
+                }
+            }
+            CheckBox {
+                text: "Output UTF-8 with BOM (legacy player compatibility)";
+                checked <=> root.utf8-bom;
+            }
+        }
+
+        // About / License notice (ADR-005)
+        if root.show-about : Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #66666644;
+            VerticalBox {
+                padding: 10px;
+                spacing: 4px;
+                Text { text: "License: GPL-3.0-or-later"; font-weight: 600; }
+                Text {
+                    text: "Derived from AutoSubSync by Deniz Şafak (GPL-3.0-or-later). See NOTICE and THIRD_PARTY_LICENSES.";
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+}
