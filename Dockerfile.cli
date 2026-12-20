@@ -1,4 +1,4 @@
-# Headless CLI image for AutoSubSyncRust.
+# Headless CLI image for SubSync.
 # Multi-stage pure-Rust build; the runtime image contains only the CLI binary
 # plus ffmpeg/ffprobe (media inspection, embedded subtitles, audio extraction).
 # Bundled alass-cli is optional: mount or copy a Linux alass-cli binary next to
@@ -13,7 +13,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY apps ./apps
 
-RUN cargo build --release --locked -p assy-cli
+RUN cargo build --release --locked -p subsync-cli
 
 # --- Runtime stage ---
 FROM debian:bookworm-slim
@@ -23,10 +23,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /src/target/release/assy-cli /usr/local/bin/assy-cli
+COPY --from=builder /src/target/release/subsync-cli /usr/local/bin/subsync-cli
 
 WORKDIR /data
 VOLUME ["/data"]
 
-ENTRYPOINT ["assy-cli"]
+ENTRYPOINT ["subsync-cli"]
 CMD ["--help"]

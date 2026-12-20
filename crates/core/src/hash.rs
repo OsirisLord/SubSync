@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync main/processed_items_manager.py (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
 //! Fast partial content hashing for batch deduplication (size + first 64KB + last 64KB).
@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn identical_content_produces_identical_hash() {
-        let dir = std::env::temp_dir().join("autosubsync_hash_test");
+        let dir = std::env::temp_dir().join("subsync_hash_test");
         let _ = std::fs::create_dir_all(&dir);
         let a = dir.join("a.bin");
         let b = dir.join("b.bin");

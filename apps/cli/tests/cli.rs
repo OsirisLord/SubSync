@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — CLI integration tests for batch/config/embedded flows
 
 use serde_json::Value;
@@ -15,7 +15,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn cli(cwd: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_assy-cli"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_subsync-cli"));
     cmd.current_dir(cwd);
     cmd
 }

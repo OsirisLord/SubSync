@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — domain models and error types
 
 //! Shared domain models and error types.
@@ -108,7 +108,7 @@ impl EngineId {
             Self::Alass => "alass",
             Self::Ffsubsync => "ffsubsync",
             Self::Lapse => "lapse",
-            Self::Autosubsync => "autosubsync",
+            Self::Autosubsync => "subsync",
         }
     }
 }
@@ -127,7 +127,7 @@ impl std::str::FromStr for EngineId {
             "alass" => Ok(Self::Alass),
             "ffsubsync" => Ok(Self::Ffsubsync),
             "lapse" => Ok(Self::Lapse),
-            "autosubsync" => Ok(Self::Autosubsync),
+            "subsync" => Ok(Self::Autosubsync),
             other => Err(CoreError::InvalidInput(format!(
                 "Unknown sync engine: {other}"
             ))),

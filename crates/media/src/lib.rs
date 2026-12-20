@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync main/subtitle_extractor.py (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
 //! Media container inspection (`ffprobe`), embedded subtitle extraction (`ffmpeg`),
 //! and mono 16 kHz PCM extraction fallback for AC3/DTS/unsupported codecs.
 
-use autosubsync_platform::{find_on_path, silent_command};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use subsync_platform::{find_on_path, silent_command};
 use thiserror::Error;
 
 /// Errors raised by media probing or extraction.

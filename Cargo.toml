@@ -1,4 +1,4 @@
-﻿[workspace]
+[workspace]
 resolver = "2"
 members = [
     "crates/core",
@@ -17,18 +17,18 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/OsirisLord/AutoSubSyncRust"
+repository = "https://github.com/OsirisLord/SubSync"
 
 [workspace.dependencies]
 # Internal crates
-autosubsync-core = { path = "crates/core" }
-autosubsync-subtitle = { path = "crates/subtitle" }
-autosubsync-config = { path = "crates/config" }
-autosubsync-platform = { path = "crates/platform" }
-autosubsync-media = { path = "crates/media" }
-autosubsync-engines = { path = "crates/engines" }
-autosubsync-synchronization = { path = "crates/synchronization" }
-autosubsync-jobs = { path = "crates/jobs" }
+subsync-core = { path = "crates/core" }
+subsync-subtitle = { path = "crates/subtitle" }
+subsync-config = { path = "crates/config" }
+subsync-platform = { path = "crates/platform" }
+subsync-media = { path = "crates/media" }
+subsync-engines = { path = "crates/engines" }
+subsync-synchronization = { path = "crates/synchronization" }
+subsync-jobs = { path = "crates/jobs" }
 
 # Pure-Rust core dependencies (avoid unnecessary C/C++ builds locally)
 thiserror = "2"

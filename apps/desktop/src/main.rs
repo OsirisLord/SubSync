@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — Slint desktop shell wiring UI events to pure-Rust synchronization crate
 
 // Generated bindings contain patterns that trip restriction lints; keep the allow scoped.
@@ -10,15 +10,15 @@ mod ui {
     slint::include_modules!();
 }
 
-use autosubsync_config::AppConfig;
-use autosubsync_core::{EngineId, OutputEncoding, ProgressEvent, SyncStatus};
-use autosubsync_engines::SyncRequest;
-use autosubsync_synchronization::{classify_reference, spawn_sync};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use subsync_config::AppConfig;
+use subsync_core::{EngineId, OutputEncoding, ProgressEvent, SyncStatus};
+use subsync_engines::SyncRequest;
+use subsync_synchronization::{classify_reference, spawn_sync};
 use ui::MainWindow;
 
 fn default_output(subtitle: &Path) -> PathBuf {

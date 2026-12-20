@@ -1,4 +1,4 @@
-# Building AutoSubSyncRust (Windows)
+# Building SubSync (Windows)
 
 The workspace is developed locally with the GNU toolchain (MinGW-w64) and released with the MSVC
 toolchain in GitHub Actions (`ADR-006`). No local Visual Studio Build Tools are required.
@@ -19,11 +19,11 @@ $env:CARGO_TARGET_DIR = "C:\asr-target"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo build --release --locked -p assy-cli -p autosubsync-desktop
+cargo build --release --locked -p subsync-cli -p subsync-desktop
 ```
 
-Release binaries appear in `C:\asr-target\release\assy-cli.exe` and
-`C:\asr-target\release\autosubsync-desktop.exe`.
+Release binaries appear in `C:\asr-target\release\subsync-cli.exe` and
+`C:\asr-target\release\subsync-desktop.exe`.
 
 ## Windows MSVC Build (CI)
 
@@ -35,7 +35,7 @@ To reproduce an MSVC build on a machine with Visual Studio Build Tools:
 ```powershell
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings
 cargo test --workspace --target x86_64-pc-windows-msvc --locked
-cargo build --release --locked -p assy-cli -p autosubsync-desktop --target x86_64-pc-windows-msvc
+cargo build --release --locked -p subsync-cli -p subsync-desktop --target x86_64-pc-windows-msvc
 ```
 
 ## Packaging (Release Tags)
@@ -45,10 +45,10 @@ cargo build --release --locked -p assy-cli -p autosubsync-desktop --target x86_6
 1. Verifies the tag matches the version in `Cargo.toml`.
 2. Runs the quality gates and builds MSVC release binaries.
 3. Generates `THIRD_PARTY_LICENSES` with `cargo-about`.
-4. Packages the portable ZIP (`dist/AutoSubSyncRust-<tag>-windows-x64-portable.zip`) containing
+4. Packages the portable ZIP (`dist/SubSync-<tag>-windows-x64-portable.zip`) containing
    both executables and license files.
-5. Builds the Inno Setup installer (`packaging/windows/installer/autosubsync.iss`) to
-   `dist/AutoSubSyncRust-<version>-windows-x64-setup.exe`.
+5. Builds the Inno Setup installer (`packaging/windows/installer/subsync.iss`) to
+   `dist/SubSync-<version>-windows-x64-setup.exe`.
 6. Writes `.sha256` checksum files and uploads a draft GitHub release.
 
 ## Disk Usage Tips

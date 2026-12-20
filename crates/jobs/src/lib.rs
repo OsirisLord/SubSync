@@ -1,27 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — shared sync/shift/convert job orchestration for CLI and desktop
 
-//! Shared job orchestration used by both `assy-cli` and `autosubsync-desktop`.
+//! Shared job orchestration used by both `subsync-cli` and `subsync-desktop`.
 //!
 //! Centralizes legacy-compatible output-path selection, backup-before-overwrite,
 //! synchronization execution, post-sync encoding normalization, manual shifts,
 //! and SRT conversion so the CLI and GUI cannot drift apart.
 
-use autosubsync_config::AppConfig;
-use autosubsync_core::{
-    EngineId, OutputEncoding, ProgressEvent, SaveMode, SyncOutcome, SyncStatus,
-};
-use autosubsync_engines::SyncRequest;
-use autosubsync_platform::user_desktop_dir;
-use autosubsync_subtitle::convert::convert_to_srt;
-use autosubsync_subtitle::encoding::{decode_bytes, encode_text};
-use autosubsync_subtitle::shift::shift_subtitle_text;
-use autosubsync_synchronization::{classify_reference, prepare_sync_reference, run_sync};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
+use subsync_config::AppConfig;
+use subsync_core::{EngineId, OutputEncoding, ProgressEvent, SaveMode, SyncOutcome, SyncStatus};
+use subsync_engines::SyncRequest;
+use subsync_platform::user_desktop_dir;
+use subsync_subtitle::convert::convert_to_srt;
+use subsync_subtitle::encoding::{decode_bytes, encode_text};
+use subsync_subtitle::shift::shift_subtitle_text;
+use subsync_synchronization::{classify_reference, prepare_sync_reference, run_sync};
 use thiserror::Error;
 
 /// Errors raised by shared job helpers.
@@ -30,7 +28,7 @@ pub enum JobError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Subtitle error: {0}")]
-    Subtitle(#[from] autosubsync_subtitle::SubtitleError),
+    Subtitle(#[from] subsync_subtitle::SubtitleError),
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
     #[error("File not found: {0}")]
@@ -464,7 +462,7 @@ pub fn shift_file(
             subtitle.display()
         )));
     }
-    let format = autosubsync_core::SubtitleFormat::from_path(subtitle)
+    let format = subsync_core::SubtitleFormat::from_path(subtitle)
         .ok_or_else(|| JobError::UnsupportedFormat(subtitle.display().to_string()))?;
     let raw = std::fs::read(subtitle)?;
     let enc_override = opts
@@ -510,7 +508,7 @@ pub fn convert_file(
             subtitle.display()
         )));
     }
-    let format = autosubsync_core::SubtitleFormat::from_path(subtitle)
+    let format = subsync_core::SubtitleFormat::from_path(subtitle)
         .ok_or_else(|| JobError::UnsupportedFormat(subtitle.display().to_string()))?;
     let raw = std::fs::read(subtitle)?;
     let enc_override = opts

@@ -323,25 +323,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assy-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "autosubsync-config",
- "autosubsync-core",
- "autosubsync-engines",
- "autosubsync-jobs",
- "autosubsync-media",
- "autosubsync-subtitle",
- "autosubsync-synchronization",
- "clap",
- "ctrlc",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -542,114 +523,6 @@ name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
-
-[[package]]
-name = "autosubsync-config"
-version = "0.1.0"
-dependencies = [
- "autosubsync-core",
- "autosubsync-platform",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-core"
-version = "0.1.0"
-dependencies = [
- "hex",
- "proptest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-desktop"
-version = "0.1.0"
-dependencies = [
- "autosubsync-config",
- "autosubsync-core",
- "autosubsync-engines",
- "autosubsync-synchronization",
- "rfd",
- "slint",
- "slint-build",
-]
-
-[[package]]
-name = "autosubsync-engines"
-version = "0.1.0"
-dependencies = [
- "autosubsync-core",
- "autosubsync-media",
- "autosubsync-platform",
- "autosubsync-subtitle",
- "rustfft",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-jobs"
-version = "0.1.0"
-dependencies = [
- "autosubsync-config",
- "autosubsync-core",
- "autosubsync-engines",
- "autosubsync-platform",
- "autosubsync-subtitle",
- "autosubsync-synchronization",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-media"
-version = "0.1.0"
-dependencies = [
- "autosubsync-platform",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-platform"
-version = "0.1.0"
-dependencies = [
- "directories",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-subtitle"
-version = "0.1.0"
-dependencies = [
- "autosubsync-core",
- "chardetng",
- "encoding_rs",
- "proptest",
- "regex",
- "roxmltree 0.20.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "autosubsync-synchronization"
-version = "0.1.0"
-dependencies = [
- "autosubsync-core",
- "autosubsync-engines",
- "autosubsync-media",
- "autosubsync-subtitle",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "base64"
@@ -4827,6 +4700,133 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "subsync-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "serde",
+ "serde_json",
+ "subsync-config",
+ "subsync-core",
+ "subsync-engines",
+ "subsync-jobs",
+ "subsync-media",
+ "subsync-subtitle",
+ "subsync-synchronization",
+ "tempfile",
+]
+
+[[package]]
+name = "subsync-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "subsync-core",
+ "subsync-platform",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-core"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-desktop"
+version = "0.1.0"
+dependencies = [
+ "rfd",
+ "slint",
+ "slint-build",
+ "subsync-config",
+ "subsync-core",
+ "subsync-engines",
+ "subsync-synchronization",
+]
+
+[[package]]
+name = "subsync-engines"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
+ "serde",
+ "subsync-core",
+ "subsync-media",
+ "subsync-platform",
+ "subsync-subtitle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-jobs"
+version = "0.1.0"
+dependencies = [
+ "subsync-config",
+ "subsync-core",
+ "subsync-engines",
+ "subsync-platform",
+ "subsync-subtitle",
+ "subsync-synchronization",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-media"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "subsync-platform",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-platform"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-subtitle"
+version = "0.1.0"
+dependencies = [
+ "chardetng",
+ "encoding_rs",
+ "proptest",
+ "regex",
+ "roxmltree 0.20.0",
+ "subsync-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subsync-synchronization"
+version = "0.1.0"
+dependencies = [
+ "subsync-core",
+ "subsync-engines",
+ "subsync-media",
+ "subsync-subtitle",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

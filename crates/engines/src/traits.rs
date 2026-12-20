@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — shared SyncEngine trait and capability model
 
 //! Common trait implemented by all synchronization engines.
 
-use autosubsync_core::{EngineId, OutputEncoding, ReferenceKind, SyncOutcome};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use subsync_core::{EngineId, OutputEncoding, ReferenceKind, SyncOutcome};
 use thiserror::Error;
 
 /// Errors raised while probing or executing a synchronization engine.
@@ -24,9 +24,9 @@ pub enum EngineError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Subtitle error: {0}")]
-    Subtitle(#[from] autosubsync_subtitle::SubtitleError),
+    Subtitle(#[from] subsync_subtitle::SubtitleError),
     #[error("Media error: {0}")]
-    Media(#[from] autosubsync_media::MediaError),
+    Media(#[from] subsync_media::MediaError),
     #[error("Engine execution failed: {0}")]
     Failed(String),
 }

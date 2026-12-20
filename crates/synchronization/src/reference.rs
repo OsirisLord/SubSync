@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync main/subtitle_extractor.py (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
 //! Embedded subtitle extraction used to provide a better sync reference for video inputs.
 //! Extraction failures are deliberately non-fatal: the original reference is always retained.
 
-use autosubsync_core::SubtitleFormat;
-use autosubsync_media::{extract_subtitle_track, probe_subtitles};
-use autosubsync_subtitle::convert::parse_cues;
-use autosubsync_subtitle::encoding::decode_bytes;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use subsync_core::SubtitleFormat;
+use subsync_media::{extract_subtitle_track, probe_subtitles};
+use subsync_subtitle::convert::parse_cues;
+use subsync_subtitle::encoding::decode_bytes;
 
 /// Result of preparing a sync reference, including any temporary extracted folder to clean up.
 #[derive(Debug, Clone)]
@@ -95,8 +95,8 @@ pub fn prepare_sync_reference(
         return unchanged;
     }
     // Only local video-file references can carry embedded subtitle streams.
-    if crate::classify_reference(reference) != autosubsync_core::ReferenceKind::Video
-        || autosubsync_core::SubtitleFormat::from_path(reference).is_some()
+    if crate::classify_reference(reference) != subsync_core::ReferenceKind::Video
+        || subsync_core::SubtitleFormat::from_path(reference).is_some()
     {
         return unchanged;
     }
@@ -194,8 +194,7 @@ mod tests {
 
     #[test]
     fn extracts_embedded_subtitle_from_generated_mkv_when_ffmpeg_available() {
-        let dir =
-            std::env::temp_dir().join(format!("autosubsync_embedded_ref_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("subsync_embedded_ref_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let embedded_srt = dir.join("embedded.srt");

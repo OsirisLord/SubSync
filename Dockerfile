@@ -1,4 +1,4 @@
-# AutoSubSyncRust desktop GUI container (Slint + noVNC).
+# SubSync desktop GUI container (Slint + noVNC).
 # Builds the pure-Rust desktop binary and exposes it through Xvfb + x11vnc + noVNC.
 # Access the GUI at http://localhost:6080 after `docker compose up --build -d`.
 
@@ -18,7 +18,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY apps ./apps
 
-RUN cargo build --release --locked -p autosubsync-desktop -p assy-cli
+RUN cargo build --release --locked -p subsync-desktop -p subsync-cli
 
 # --- Runtime stage ---
 FROM debian:bookworm-slim
@@ -61,12 +61,12 @@ COPY docker/start.sh /start.sh
 RUN chmod +x /start.sh && \
     ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html
 
-COPY --from=builder /src/target/release/autosubsync-desktop /usr/local/bin/autosubsync-desktop
-COPY --from=builder /src/target/release/assy-cli /usr/local/bin/assy-cli
+COPY --from=builder /src/target/release/subsync-desktop /usr/local/bin/subsync-desktop
+COPY --from=builder /src/target/release/subsync-cli /usr/local/bin/subsync-cli
 
-RUN useradd -ms /bin/bash autosubsync && \
-    mkdir -p /data /home/autosubsync/Desktop && \
-    chown -R autosubsync:autosubsync /data /home/autosubsync
+RUN useradd -ms /bin/bash subsync && \
+    mkdir -p /data /home/subsync/Desktop && \
+    chown -R subsync:subsync /data /home/subsync
 
 WORKDIR /data
 VOLUME ["/data"]

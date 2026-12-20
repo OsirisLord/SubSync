@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync main/pairing.py (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
 //! Pure path-pairing helpers matching `main/pairing.py` behavior.
@@ -280,8 +280,7 @@ mod tests {
 
     #[test]
     fn pairs_files_in_single_folder_and_recurses() {
-        let dir =
-            std::env::temp_dir().join(format!("autosubsync_pair_folder_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("subsync_pair_folder_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         touch(&dir.join("Show.01.mkv"));
         touch(&dir.join("Show.01.en.srt"));
@@ -306,7 +305,7 @@ mod tests {
     #[test]
     fn pairs_two_folders_and_rejects_non_directory() {
         let root =
-            std::env::temp_dir().join(format!("autosubsync_pair_folders_{}", std::process::id()));
+            std::env::temp_dir().join(format!("subsync_pair_folders_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let videos = root.join("videos");
         let subs = root.join("subs");

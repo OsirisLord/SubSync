@@ -7,7 +7,7 @@
 Replace the Python sidecar hybrid model with a **staged native Rust engine** roadmap:
 1. **Stage 1 — `alass`:** GPLv3 Rust engine (currently wraps bundled `alass-cli.exe`, `alass-core` library linkage evaluated next).
 2. **Stage 2 — Native `ffsubsync`-style engine:** Original pure-Rust implementation (`crates/engines/src/ffsubsync_native.rs`) using `rustfft` cross-correlation, framerate ratio search, energy VAD baseline (Silero via `tract`/`ort` benchmarked next), and `ffmpeg` subprocess fallback for AC3/DTS/unsupported containers.
-3. **Stage 3 — `autosubsync` (conditional):** Reverse-engineer `trained-model.bin` (2.5 KB) and include **only if** the real-world parity corpus shows added value over Stage 1 + Stage 2.
+3. **Stage 3 — `subsync` (conditional):** Reverse-engineer `trained-model.bin` (2.5 KB) and include **only if** the real-world parity corpus shows added value over Stage 1 + Stage 2.
 4. **Stage 4 — `lapse` + Whisper (optional download):** Compare pure-Rust `candle` vs `whisper-rs` (requires C++/CMake); never bundle hundreds-of-MB Whisper models inside the default installer.
 
 ## Parity Thresholds

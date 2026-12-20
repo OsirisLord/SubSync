@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original wrapper invoking GPLv3 alass (https://github.com/kaegi/alass, GPL-3.0-only/or-later)
 
 //! Stage 1 `alass` synchronization adapter.
@@ -7,11 +7,11 @@
 //! Direct `alass-core` crate linkage is planned for the follow-up Stage 1 iteration.
 
 use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
-use autosubsync_core::{EngineId, SyncOutcome, SyncStatus};
-use autosubsync_platform::{find_on_path, silent_command};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+use subsync_core::{EngineId, SyncOutcome, SyncStatus};
+use subsync_platform::{find_on_path, silent_command};
 
 /// Adapter for `alass` (Automatic Language-Agnostic Subtitle Synchronization).
 #[derive(Debug, Default)]

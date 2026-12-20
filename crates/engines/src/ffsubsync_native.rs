@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — Stage 2 native ffsubsync-style engine implemented from published FFT cross-correlation algorithm (no upstream code translated)
 
 //! Stage 2 native Rust `ffsubsync`-style synchronization engine using pure-Rust `rustfft`.
@@ -12,14 +12,14 @@
 //! 5. Report normalized correlation / peak-to-sidelobe ratio for **"Needs Review"** gating.
 
 use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
-use autosubsync_core::{EngineId, SubtitleFormat, SyncOutcome, SyncStatus};
-use autosubsync_media::extract_audio_pcm_16k;
-use autosubsync_subtitle::convert::parse_cues;
-use autosubsync_subtitle::encoding::{decode_bytes, encode_text};
-use autosubsync_subtitle::shift::shift_subtitle_text;
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+use subsync_core::{EngineId, SubtitleFormat, SyncOutcome, SyncStatus};
+use subsync_media::extract_audio_pcm_16k;
+use subsync_subtitle::convert::parse_cues;
+use subsync_subtitle::encoding::{decode_bytes, encode_text};
+use subsync_subtitle::shift::shift_subtitle_text;
 
 /// Default VAD/grid bin duration in milliseconds.
 pub const BIN_MS: usize = 10;
@@ -200,7 +200,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
     }
 
     fn is_available(&self) -> bool {
-        autosubsync_platform::find_on_path("ffmpeg").is_some()
+        subsync_platform::find_on_path("ffmpeg").is_some()
     }
 
     fn availability_detail(&self) -> String {
@@ -221,7 +221,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
         }
         let started = Instant::now();
         let format = SubtitleFormat::from_path(&req.subtitle_path).ok_or_else(|| {
-            autosubsync_subtitle::SubtitleError::UnsupportedFormat(
+            subsync_subtitle::SubtitleError::UnsupportedFormat(
                 req.subtitle_path.display().to_string(),
             )
         })?;

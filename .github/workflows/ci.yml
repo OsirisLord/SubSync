@@ -59,13 +59,13 @@ jobs:
         run: cargo test --workspace --target ${{ matrix.target }} --locked
 
       - name: Build release binaries
-        run: cargo build --release --locked -p assy-cli -p autosubsync-desktop --target ${{ matrix.target }}
+        run: cargo build --release --locked -p subsync-cli -p subsync-desktop --target ${{ matrix.target }}
 
       - name: Smoke-test CLI binary (Windows)
         shell: pwsh
         run: |
-          & "target/${{ matrix.target }}/release/assy-cli.exe" --version
-          & "target/${{ matrix.target }}/release/assy-cli.exe" engines --json
+          & "target/${{ matrix.target }}/release/subsync-cli.exe" --version
+          & "target/${{ matrix.target }}/release/subsync-cli.exe" engines --json
 
   license-audit:
     runs-on: windows-latest

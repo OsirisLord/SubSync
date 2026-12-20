@@ -1,15 +1,15 @@
 [package]
-name = "autosubsync-engines"
+name = "subsync-engines"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
-autosubsync-core.workspace = true
-autosubsync-subtitle.workspace = true
-autosubsync-media.workspace = true
-autosubsync-platform.workspace = true
+subsync-core.workspace = true
+subsync-subtitle.workspace = true
+subsync-media.workspace = true
+subsync-platform.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 rustfft.workspace = true

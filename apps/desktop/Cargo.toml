@@ -1,19 +1,19 @@
 [package]
-name = "autosubsync-desktop"
+name = "subsync-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "autosubsync-desktop"
+name = "subsync-desktop"
 path = "src/main.rs"
 
 [dependencies]
-autosubsync-core.workspace = true
-autosubsync-config.workspace = true
-autosubsync-engines.workspace = true
-autosubsync-synchronization.workspace = true
+subsync-core.workspace = true
+subsync-config.workspace = true
+subsync-engines.workspace = true
+subsync-synchronization.workspace = true
 slint = { version = "1.9", default-features = false, features = [
     "std",
     "compat-1-2",

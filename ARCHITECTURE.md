@@ -1,9 +1,9 @@
-# AutoSubSyncRust Architecture
+# SubSync Architecture
 
 ## Workspace Modules
 
 ```text
-apps/cli                  -> Headless CLI (assy-cli, clap v4, --json)
+apps/cli                  -> Headless CLI (subsync-cli, clap v4, --json)
 apps/desktop              -> Slint native desktop GUI (default femtovg / software)
 crates/synchronization    -> Orchestration (std::thread + std::sync::mpsc, fallback chain, cancel)
 crates/engines            -> SyncEngine trait, selector, Stage 1 alass, Stage 2 native rustfft
@@ -16,7 +16,7 @@ crates/core               -> Domain types, errors, filename pairing, partial SHA
 
 ## Key Decisions (ADRs)
 - **ADR-001:** Native Rust GUI Framework (Slint, default `femtovg` / `software`, no Skia).
-- **ADR-002:** Staged Native Rust Engines (`alass` → native `ffsubsync`-style `rustfft` → conditional `autosubsync` → optional `lapse` + Whisper).
+- **ADR-002:** Staged Native Rust Engines (`alass` → native `ffsubsync`-style `rustfft` → conditional `subsync` → optional `lapse` + Whisper).
 - **ADR-003:** Encoding detection with override & configurable UTF-8 BOM.
 - **ADR-004:** Windows packaging (portable ZIP + Inno Setup) & notify-only updates.
 - **ADR-005:** Licensing, provenance & ownership (`GPL-3.0-or-later`, SPDX headers, `NOTICE`, `THIRD_PARTY_LICENSES`).

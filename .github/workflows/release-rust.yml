@@ -45,7 +45,7 @@ jobs:
           cargo test --workspace --target x86_64-pc-windows-msvc --locked
 
       - name: Build release binaries (MSVC)
-        run: cargo build --release --locked -p assy-cli -p autosubsync-desktop --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked -p subsync-cli -p subsync-desktop --target x86_64-pc-windows-msvc
 
       - name: Generate third-party license bundle
         shell: pwsh
@@ -60,10 +60,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/assy-cli.exe dist/portable/
-          Copy-Item target/x86_64-pc-windows-msvc/release/autosubsync-desktop.exe dist/portable/
+          Copy-Item target/x86_64-pc-windows-msvc/release/subsync-cli.exe dist/portable/
+          Copy-Item target/x86_64-pc-windows-msvc/release/subsync-desktop.exe dist/portable/
           Copy-Item LICENSE, NOTICE, THIRD_PARTY_LICENSES dist/portable/
-          $zip = "dist/AutoSubSyncRust-${{ github.ref_name }}-windows-x64-portable.zip"
+          $zip = "dist/SubSync-${{ github.ref_name }}-windows-x64-portable.zip"
           Compress-Archive -Path dist/portable/* -DestinationPath $zip -Force
           Write-Host "Packaged $zip"
 
@@ -75,7 +75,7 @@ jobs:
           if (-not (Test-Path $iscc)) {
             throw "ISCC.exe not found at $iscc"
           }
-          & $iscc "/DMyAppVersion=$env:APP_VERSION" "packaging\windows\installer\autosubsync.iss"
+          & $iscc "/DMyAppVersion=$env:APP_VERSION" "packaging\windows\installer\subsync.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Generate SHA-256 checksums

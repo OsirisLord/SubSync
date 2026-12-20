@@ -1,4 +1,4 @@
-AutoSubSyncRust
+SubSync
 ===============
 
 This project is a derivative work based on AutoSubSync:
@@ -7,7 +7,7 @@ This project is a derivative work based on AutoSubSync:
   Upstream license: GPL-3.0-or-later
 
 Rust port and new original components:
-  Copyright (c) 2026 AutoSubSyncRust Contributors
+  Copyright (c) 2026 SubSync Contributors
 
 Third-party notices:
   Full license texts and copyright notices for Rust crates, bundled binaries,

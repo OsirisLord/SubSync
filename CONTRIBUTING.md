@@ -1,4 +1,4 @@
-# Contributing to AutoSubSyncRust
+# Contributing to SubSync
 
 1. Work on a feature branch — do not commit directly to `main`.
 2. Every new file must include an **SPDX license header** (`GPL-3.0-or-later` by default). Files in `crates/engines/*` must also include a **Provenance:** line (`original` or `ported from <project, license>`).

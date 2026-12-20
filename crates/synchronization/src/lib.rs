@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — std::thread + mpsc synchronization orchestrator with fallback chain
 
 //! Single and batch synchronization orchestration using `std::thread` + `std::sync::mpsc` (no `tokio`).
 
-use autosubsync_core::{
-    EngineId, ProgressEvent, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus,
-};
-use autosubsync_engines::{
-    select_engines, AlassEngine, NativeFfsubsyncEngine, SyncEngine, SyncRequest,
-};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
+use subsync_core::{
+    EngineId, ProgressEvent, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus,
+};
+use subsync_engines::{
+    select_engines, AlassEngine, NativeFfsubsyncEngine, SyncEngine, SyncRequest,
+};
 
 pub mod reference;
 

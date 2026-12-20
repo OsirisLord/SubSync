@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — deterministic automatic engine selection policy
 
 //! Automatic engine selection with compatibility filtering and ordered fallbacks.
 
 use crate::traits::SyncEngine;
-use autosubsync_core::{EngineId, ReferenceKind};
+use subsync_core::{EngineId, ReferenceKind};
 
 /// Ordered execution plan produced by [`select_engines`].
 #[derive(Debug, Clone)]
@@ -70,8 +70,8 @@ pub fn select_engines(
 mod tests {
     use super::*;
     use crate::traits::{EngineCapabilities, EngineError, SyncRequest};
-    use autosubsync_core::SyncOutcome;
     use std::sync::atomic::AtomicBool;
+    use subsync_core::SyncOutcome;
 
     struct MockEngine {
         id: EngineId,

@@ -1,12 +1,12 @@
 [package]
-name = "autosubsync-subtitle"
+name = "subsync-subtitle"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
-autosubsync-core.workspace = true
+subsync-core.workspace = true
 thiserror.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true

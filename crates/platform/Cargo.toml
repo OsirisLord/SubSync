@@ -1,5 +1,5 @@
 [package]
-name = "autosubsync-platform"
+name = "subsync-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

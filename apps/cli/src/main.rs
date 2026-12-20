@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync main/cli.py (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
-//! Headless CLI (`assy-cli`) reusing the pure-Rust core crates with `--json` output support.
+//! Headless CLI (`subsync-cli`) reusing the pure-Rust core crates with `--json` output support.
 
 use anyhow::{bail, Result};
-use autosubsync_config::{
-    effective_raw_config, load_raw_config, parse_config_value, save_raw_config, AppConfig,
-    DedupStore,
-};
-use autosubsync_core::{
-    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths, EngineId,
-    OutputEncoding, PartialFileHash, SaveMode, SyncOutcome, SyncStatus,
-};
-use autosubsync_jobs::{
-    configured_engine, convert_file, execute_sync, shift_file, SyncJobOptions, TextJobOptions,
-};
-use autosubsync_synchronization::default_engines;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use subsync_config::{
+    effective_raw_config, load_raw_config, parse_config_value, save_raw_config, AppConfig,
+    DedupStore,
+};
+use subsync_core::{
+    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths, EngineId,
+    OutputEncoding, PartialFileHash, SaveMode, SyncOutcome, SyncStatus,
+};
+use subsync_jobs::{
+    configured_engine, convert_file, execute_sync, shift_file, SyncJobOptions, TextJobOptions,
+};
+use subsync_synchronization::default_engines;
 
 #[derive(Parser)]
 #[command(
-    name = "assy-cli",
+    name = "subsync-cli",
     version,
-    about = "AutoSubSyncRust headless subtitle synchronization CLI"
+    about = "SubSync headless subtitle synchronization CLI"
 )]
 struct Cli {
     /// Emit structured JSON on stdout.

@@ -1,22 +1,22 @@
 [package]
-name = "assy-cli"
+name = "subsync-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "assy-cli"
+name = "subsync-cli"
 path = "src/main.rs"
 
 [dependencies]
-autosubsync-config.workspace = true
-autosubsync-core.workspace = true
-autosubsync-subtitle.workspace = true
-autosubsync-media.workspace = true
-autosubsync-engines.workspace = true
-autosubsync-synchronization.workspace = true
-autosubsync-jobs.workspace = true
+subsync-config.workspace = true
+subsync-core.workspace = true
+subsync-subtitle.workspace = true
+subsync-media.workspace = true
+subsync-engines.workspace = true
+subsync-synchronization.workspace = true
+subsync-jobs.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 anyhow.workspace = true

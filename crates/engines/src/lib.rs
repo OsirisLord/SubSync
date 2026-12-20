@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — engine abstraction layer for staged native Rust engines (ADR-002)
 
 //! Synchronization engine traits, automatic selector, and staged native Rust engine implementations.

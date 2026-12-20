@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — JSON settings persistence, portable mode, and pure-Rust NDJSON dedup store
 
 //! Configuration persistence and lightweight pure-Rust deduplication store (no C SQLite needed).
 
-use autosubsync_core::{OutputEncoding, PartialFileHash, SaveMode};
-use autosubsync_platform::{atomic_write, default_config_dir, portable_data_dir, PlatformError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use subsync_core::{OutputEncoding, PartialFileHash, SaveMode};
+use subsync_platform::{atomic_write, default_config_dir, portable_data_dir, PlatformError};
 use thiserror::Error;
 
 /// Configuration and store errors.
@@ -30,7 +30,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    /// Preferred sync engine name (`ffsubsync`, `alass`, `lapse`, `autosubsync`, or `auto`).
+    /// Preferred sync engine name (`ffsubsync`, `alass`, `lapse`, `subsync`, or `auto`).
     #[serde(rename = "sync_tool")]
     pub sync_tool: String,
     /// Where synchronized subtitles are written.
@@ -169,7 +169,7 @@ impl AppConfig {
         Ok(())
     }
 
-    /// Default config represented as a JSON object (used by `assy-cli config`).
+    /// Default config represented as a JSON object (used by `subsync-cli config`).
     #[must_use]
     pub fn default_raw() -> Map<String, Value> {
         match serde_json::to_value(Self::default()) {

@@ -1,4 +1,4 @@
-# Testing AutoSubSyncRust
+# Testing SubSync
 
 ## Quality Gates
 

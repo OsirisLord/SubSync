@@ -1,17 +1,17 @@
 [package]
-name = "autosubsync-jobs"
+name = "subsync-jobs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
-autosubsync-config.workspace = true
-autosubsync-core.workspace = true
-autosubsync-engines.workspace = true
-autosubsync-platform.workspace = true
-autosubsync-subtitle.workspace = true
-autosubsync-synchronization.workspace = true
+subsync-config.workspace = true
+subsync-core.workspace = true
+subsync-engines.workspace = true
+subsync-platform.workspace = true
+subsync-subtitle.workspace = true
+subsync-synchronization.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

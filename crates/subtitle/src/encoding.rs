@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — implements ADR-003 encoding detection, override, and configurable BOM
 
 //! Encoding detection (`chardetng` + `encoding_rs`) with explicit override and configurable BOM.
 
 use crate::SubtitleError;
-use autosubsync_core::OutputEncoding;
 use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
+use subsync_core::OutputEncoding;
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16_LE_BOM: &[u8] = &[0xFF, 0xFE];

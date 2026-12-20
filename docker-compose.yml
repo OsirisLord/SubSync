@@ -1,14 +1,14 @@
-﻿# AutoSubSyncRust Docker Compose
+# SubSync Docker Compose
 # Default service: desktop GUI via noVNC on http://localhost:6080
-# CLI service (profile "cli"): docker compose run --rm assy-cli sync REF SUB
+# CLI service (profile "cli"): docker compose run --rm subsync-cli sync REF SUB
 
 services:
-  autosubsync:
+  subsync:
     build:
       context: .
       dockerfile: Dockerfile
-    image: autosubsync-desktop
-    container_name: autosubsync
+    image: subsync-desktop
+    container_name: subsync
     ports:
       - "6080:6080"  # Web VNC interface
       - "5900:5900"  # VNC port (optional)
@@ -20,13 +20,13 @@ services:
     restart: unless-stopped
 
   # Headless CLI image for autonomous pipelines.
-  # Build:  docker compose build assy-cli
-  # Usage:  docker compose run --rm assy-cli sync /data/video.mkv /data/sub.srt
-  assy-cli:
+  # Build:  docker compose build subsync-cli
+  # Usage:  docker compose run --rm subsync-cli sync /data/video.mkv /data/sub.srt
+  subsync-cli:
     build:
       context: .
       dockerfile: Dockerfile.cli
-    image: autosubsync-cli
+    image: subsync-cli
     volumes:
       - ./data:/data
     profiles: ["cli"]

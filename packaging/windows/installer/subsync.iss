@@ -1,0 +1,46 @@
+# SubSync Packaging — Windows Inno Setup Script (ADR-004 & ADR-005)
+# Built in GitHub Actions against x86_64-pc-windows-msvc release artifacts.
+# Pass /DMyAppVersion=<semver> (without leading "v") when invoking ISCC.
+
+#ifndef MyAppVersion
+#define MyAppVersion "0.1.0"
+#endif
+
+[Setup]
+AppId={{7B6B0B9E-4B0E-4A67-9D0E-3D0A6D4A9C11}
+AppName=SubSync
+AppVersion={#MyAppVersion}
+AppVerName=SubSync {#MyAppVersion}
+AppPublisher=SubSync Contributors
+DefaultDirName={autopf}\SubSync
+DefaultGroupName=SubSync
+LicenseFile=..\..\..\LICENSE
+InfoBeforeFile=..\..\..\NOTICE
+OutputDir=..\..\..\dist
+OutputBaseFilename=SubSync-{#MyAppVersion}-windows-x64-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Files]
+Source: "..\..\..\target\x86_64-pc-windows-msvc\release\subsync-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\target\x86_64-pc-windows-msvc\release\subsync-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\THIRD_PARTY_LICENSES"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\SubSync"; Filename: "{app}\subsync-desktop.exe"
+Name: "{group}\SubSync CLI"; Filename: "{app}\subsync-cli.exe"
+Name: "{group}\Uninstall SubSync"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\SubSync"; Filename: "{app}\subsync-desktop.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
+
+[Run]
+Filename: "{app}\subsync-desktop.exe"; Description: "Launch SubSync"; Flags: nowait postinstall skipifsilent

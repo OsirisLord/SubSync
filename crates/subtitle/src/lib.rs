@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
 //! Pure-Rust subtitle encoding detection/override, millisecond shifting, and conversion to SRT.

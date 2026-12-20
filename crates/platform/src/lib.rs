@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (c) 2026 AutoSubSyncRust Contributors
+// Copyright (c) 2026 SubSync Contributors
 // Provenance: original — OS helpers, atomic writes, and Windows CREATE_NO_WINDOW command builder
 
 //! Cross-platform OS utilities (atomic file writes, config directories, silent child processes).
@@ -33,20 +33,40 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Resolve the default OS config directory for AutoSubSyncRust.
+/// Resolve the default OS config directory for SubSync.
 pub fn default_config_dir() -> Result<PathBuf, PlatformError> {
-    directories::ProjectDirs::from("io", "autosubsync", "AutoSubSyncRust")
+    directories::ProjectDirs::from("io", "subsync", "SubSync")
         .map(|p| p.config_dir().to_path_buf())
         .ok_or(PlatformError::NoConfigDir)
 }
 
-/// Return the portable data directory (`AutoSubSync_data`) next to the current executable, if present.
+/// Portable data-folder name created next to the executable.
+pub const PORTABLE_DATA_DIR_NAME: &str = "SubSync_data";
+
+/// Legacy upstream portable data-folder name, still honored when present.
+pub const LEGACY_PORTABLE_DATA_DIR_NAME: &str = "AutoSubSync_data";
+
+/// Return the portable data directory next to the current executable, if present.
+///
+/// Prefers `SubSync_data` and falls back to the legacy upstream `AutoSubSync_data` folder.
 #[must_use]
 pub fn portable_data_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let parent = exe.parent()?;
-    let candidate = parent.join("AutoSubSync_data");
-    candidate.is_dir().then_some(candidate)
+    for name in [PORTABLE_DATA_DIR_NAME, LEGACY_PORTABLE_DATA_DIR_NAME] {
+        let candidate = parent.join(name);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Path of the portable data directory this project creates beside the current executable.
+#[must_use]
+pub fn default_portable_data_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(PORTABLE_DATA_DIR_NAME))
 }
 
 /// Create a `std::process::Command` configured to hide console windows on Windows.
