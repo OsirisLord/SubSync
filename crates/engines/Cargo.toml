@@ -14,5 +14,8 @@ thiserror.workspace = true
 serde.workspace = true
 rustfft.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

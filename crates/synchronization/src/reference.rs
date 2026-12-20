@@ -66,15 +66,8 @@ fn count_cues(path: &Path) -> Option<usize> {
     let format = SubtitleFormat::from_path(path)?;
     let raw = std::fs::read(path).ok()?;
     let (text, _) = decode_bytes(&raw, None, None).ok()?;
-    parse_cues(&text, format).ok().map(|cues| cues.len())
-}
-
-fn sanitize_language_tag(language: &str) -> String {
-    language
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        .take(32)
-        .collect()
+    let count = parse_cues(&text, format).ok()?.len();
+    (count > 0).then_some(count)
 }
 
 /// Return true when a subtitle filename starts with the legacy selected-track prefix.
@@ -259,7 +252,7 @@ pub fn prepare_sync_reference(
         let Some(ext) = stream.extension.as_deref() else {
             continue;
         };
-        let lang = sanitize_language_tag(&stream.language);
+        let lang = stream.language.trim();
         let lang_suffix = if lang.is_empty() {
             String::new()
         } else {

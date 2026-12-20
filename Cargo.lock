@@ -4769,6 +4769,7 @@ dependencies = [
  "subsync-media",
  "subsync-platform",
  "subsync-subtitle",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -4793,6 +4794,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subsync-platform",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

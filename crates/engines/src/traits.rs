@@ -27,6 +27,8 @@ pub enum EngineError {
     Subtitle(#[from] subsync_subtitle::SubtitleError),
     #[error("Media error: {0}")]
     Media(#[from] subsync_media::MediaError),
+    #[error("Platform error: {0}")]
+    Platform(#[from] subsync_platform::PlatformError),
     #[error("Engine execution failed: {0}")]
     Failed(String),
 }

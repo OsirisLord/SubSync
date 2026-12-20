@@ -79,6 +79,16 @@ pub fn rasterize_cues(cues: &[(i64, i64)], total_bins: usize, bin_ms: usize) -> 
 /// Positive lag means `sub` starts *earlier* than `reference` (shift `sub` forward by `+lag * bin_ms`).
 #[must_use]
 pub fn cross_correlate_offset_bins(reference: &[f32], sub: &[f32]) -> (i64, f32, f32) {
+    cross_correlate_offset_bins_limited(reference, sub, None)
+}
+
+/// Cross-correlation with an optional maximum absolute lag in bins.
+#[must_use]
+pub fn cross_correlate_offset_bins_limited(
+    reference: &[f32],
+    sub: &[f32],
+    max_abs_lag: Option<usize>,
+) -> (i64, f32, f32) {
     if reference.is_empty() || sub.is_empty() {
         return (0, 0.0, 0.0);
     }
@@ -104,14 +114,24 @@ pub fn cross_correlate_offset_bins(reference: &[f32], sub: &[f32]) -> (i64, f32,
     ifft.process(&mut a);
 
     let mut best_idx = 0usize;
+    let mut best_signed_lag = 0i64;
     let mut best_val = f32::NEG_INFINITY;
     let mut sum_abs = 0.0f64;
     for (i, c) in a.iter().enumerate() {
+        let signed_lag = if i <= n / 2 {
+            i as i64
+        } else {
+            i as i64 - n as i64
+        };
+        if max_abs_lag.is_some_and(|limit| signed_lag.unsigned_abs() > limit as u64) {
+            continue;
+        }
         let v = c.re / n as f32;
         sum_abs += v.abs() as f64;
         if v > best_val {
             best_val = v;
             best_idx = i;
+            best_signed_lag = signed_lag;
         }
     }
     let mean_abs = (sum_abs / n.max(1) as f64) as f32;
@@ -120,13 +140,64 @@ pub fn cross_correlate_offset_bins(reference: &[f32], sub: &[f32]) -> (i64, f32,
     } else {
         0.0
     };
+    let _ = best_idx;
+    (best_signed_lag, best_val, confidence)
+}
 
-    let signed_lag = if best_idx <= n / 2 {
-        best_idx as i64
-    } else {
-        best_idx as i64 - n as i64
-    };
-    (signed_lag, best_val, confidence)
+/// Options derived from legacy `ffsubsync_*` configuration keys.
+#[derive(Debug, Clone)]
+struct NativeFfsubsyncArgs {
+    allow_framerate_search: bool,
+    max_offset_ms: Option<i64>,
+    skip_low_quality: bool,
+    strict: bool,
+}
+
+impl NativeFfsubsyncArgs {
+    fn parse(args: &[String]) -> Result<Self, EngineError> {
+        let mut parsed = Self {
+            allow_framerate_search: true,
+            max_offset_ms: None,
+            skip_low_quality: false,
+            strict: false,
+        };
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--no-fix-framerate" => parsed.allow_framerate_search = false,
+                "--gss" | "--pgs-ref-stream" | "--multi-segment-sync" | "--skip-intro-outro" => {}
+                "--skip-sync-on-low-quality" => parsed.skip_low_quality = true,
+                "--strict" => parsed.strict = true,
+                "--max-offset-seconds" => {
+                    let value = iter.next().ok_or_else(|| {
+                        EngineError::Failed("missing value for --max-offset-seconds".into())
+                    })?;
+                    let secs = value.parse::<f64>().map_err(|_| {
+                        EngineError::Failed(format!("invalid --max-offset-seconds value: {value}"))
+                    })?;
+                    if secs > 0.0 {
+                        parsed.max_offset_ms = Some((secs * 1000.0).round() as i64);
+                    }
+                }
+                "--split-penalty"
+                | "--vad"
+                | "--quality-max-offset-seconds"
+                | "--segment-count"
+                | "--reference-stream"
+                | "--max-duration-seconds" => {
+                    if iter.next().is_none() {
+                        return Err(EngineError::Failed(format!("missing value for {arg}")));
+                    }
+                }
+                other => {
+                    return Err(EngineError::Failed(format!(
+                        "unsupported custom argument for native ffsubsync engine: {other}"
+                    )));
+                }
+            }
+        }
+        Ok(parsed)
+    }
 }
 
 /// Search global offset across standard cinema/PAL/NTSC framerate ratios.
@@ -135,6 +206,16 @@ pub fn search_best_offset_and_ratio(
     reference_vad: &[f32],
     cues_ms: &[(i64, i64)],
     bin_ms: usize,
+) -> SignalMatch {
+    search_best_offset_and_ratio_limited(reference_vad, cues_ms, bin_ms, true, None)
+}
+
+fn search_best_offset_and_ratio_limited(
+    reference_vad: &[f32],
+    cues_ms: &[(i64, i64)],
+    bin_ms: usize,
+    allow_framerate_search: bool,
+    max_offset_ms: Option<i64>,
 ) -> SignalMatch {
     const RATIOS: &[f64] = &[
         1.0,
@@ -152,8 +233,14 @@ pub fn search_best_offset_and_ratio(
         peak_score: f32::NEG_INFINITY,
         confidence_ratio: 0.0,
     };
+    let max_lag_bins = max_offset_ms
+        .filter(|ms| *ms > 0 && bin_ms > 0)
+        .map(|ms| (ms / bin_ms as i64) as usize);
 
     for &scale in RATIOS {
+        if !allow_framerate_search && (scale - 1.0).abs() > f64::EPSILON {
+            continue;
+        }
         let scaled: Vec<(i64, i64)> = cues_ms
             .iter()
             .map(|&(s, e)| {
@@ -164,7 +251,8 @@ pub fn search_best_offset_and_ratio(
             })
             .collect();
         let sub_grid = rasterize_cues(&scaled, reference_vad.len(), bin_ms);
-        let (lag_bins, peak, conf) = cross_correlate_offset_bins(reference_vad, &sub_grid);
+        let (lag_bins, peak, conf) =
+            cross_correlate_offset_bins_limited(reference_vad, &sub_grid, max_lag_bins);
         if peak > best.peak_score {
             best = SignalMatch {
                 offset_ms: lag_bins * bin_ms as i64,
@@ -234,18 +322,35 @@ impl SyncEngine for NativeFfsubsyncEngine {
         let cues = parse_cues(&text, format)?;
         let spans: Vec<(i64, i64)> = cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
 
+        let native_args = NativeFfsubsyncArgs::parse(&req.custom_args)?;
         let pcm = extract_audio_pcm_16k(&req.reference_path)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
         let vad = compute_energy_vad(&pcm);
-        let best = search_best_offset_and_ratio(&vad, &spans, BIN_MS);
+        let best = search_best_offset_and_ratio_limited(
+            &vad,
+            &spans,
+            BIN_MS,
+            native_args.allow_framerate_search,
+            native_args.max_offset_ms,
+        );
 
+        let confident = best.confidence_ratio >= MIN_CONFIDENCE_RATIO;
+        if !confident && (native_args.skip_low_quality || native_args.strict) {
+            return Err(EngineError::Failed(format!(
+                "native ffsubsync skipped low-confidence match (conf {:.2})",
+                best.confidence_ratio
+            )));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
         let shifted = shift_subtitle_text(&text, format, best.offset_ms)?;
         let encoded = encode_text(&shifted, &req.output_encoding, in_enc);
         std::fs::write(&req.output_path, encoded)?;
 
-        let status = if best.confidence_ratio >= MIN_CONFIDENCE_RATIO {
+        let status = if confident {
             SyncStatus::Success
         } else {
             SyncStatus::NeedsReview

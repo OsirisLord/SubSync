@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use subsync_platform::{find_on_path, run_command_cancellable, silent_command};
 use thiserror::Error;
 
@@ -159,18 +159,20 @@ pub fn parse_ffprobe_json(bytes: &[u8]) -> Result<ProbeResult, MediaError> {
     let streams = parsed
         .streams
         .into_iter()
+        .filter(|s| !s.codec_name.trim().is_empty())
         .enumerate()
         .map(|(order, s)| {
-            let ext = codec_to_extension(&s.codec_name).map(str::to_string);
+            let codec_name = s.codec_name.trim().to_string();
+            let ext = codec_to_extension(&codec_name).map(str::to_string);
             let tags = s.tags.unwrap_or_default();
             let disp = s.disposition.unwrap_or_default();
             EmbeddedSubtitleStream {
                 stream_index: s.index,
                 subtitle_order: order + 1,
-                codec_name: s.codec_name,
+                codec_name,
                 extension: ext,
-                language: tags.language,
-                title: tags.title,
+                language: tags.language.trim().to_string(),
+                title: tags.title.trim().to_string(),
                 is_default: disp.default == 1,
                 is_forced: disp.forced == 1,
             }
@@ -336,6 +338,51 @@ pub fn format_srt_timestamp(seconds: f64) -> String {
     format!("{hours:02}:{minutes:02}:{secs:02},{millis:03}")
 }
 
+/// Wrap an audio-only reference into an audio-only `.mp4` at `target_path`.
+///
+/// Tries a remux (`-c:a copy`) first and falls back to AAC re-encoding for
+/// codecs MP4 cannot hold (FLAC, Vorbis, WMA, ...). Existing target files must
+/// not be overwritten by the caller. Returns `Ok(None)` when cancelled.
+pub fn convert_audio_to_mp4_cancellable(
+    audio_path: &Path,
+    target_path: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>, MediaError> {
+    let ffmpeg = find_on_path("ffmpeg").ok_or_else(|| MediaError::ToolMissing("ffmpeg".into()))?;
+    let attempts: [&[&str]; 2] = [&["-c:a", "copy"], &["-c:a", "aac", "-b:a", "192k"]];
+    let mut last_error = String::from("ffmpeg produced no output");
+    for extra in attempts {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(target_path);
+            return Ok(None);
+        }
+        let mut cmd = silent_command(&ffmpeg);
+        cmd.args(["-y", "-v", "error", "-nostats", "-i"])
+            .arg(audio_path)
+            .args(["-vn", "-map", "0:a:0"])
+            .args(extra)
+            .arg(target_path);
+        let Some(output) = run_command_cancellable(&mut cmd, cancel)? else {
+            let _ = std::fs::remove_file(target_path);
+            return Ok(None);
+        };
+        let produced =
+            output.status.success() && std::fs::metadata(target_path).is_ok_and(|m| m.len() > 0);
+        if produced {
+            return Ok(Some(target_path.to_path_buf()));
+        }
+        last_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if last_error.is_empty() {
+            last_error = format!("ffmpeg exited with {:?}", output.status.code());
+        }
+        let _ = std::fs::remove_file(target_path);
+    }
+    Err(MediaError::SubprocessFailed {
+        tool: "ffmpeg".into(),
+        message: last_error,
+    })
+}
+
 /// Extract mono 16 kHz 16-bit signed LE PCM via `ffmpeg` (fallback for AC3/DTS/unsupported codecs).
 pub fn extract_audio_pcm_16k(video_path: &Path) -> Result<Vec<i16>, MediaError> {
     let ffmpeg = find_on_path("ffmpeg").ok_or_else(|| MediaError::ToolMissing("ffmpeg".into()))?;
@@ -408,5 +455,18 @@ mod tests {
         assert_eq!(codec_to_encoder("subrip"), "srt");
         assert_eq!(codec_to_encoder("ass"), "ass");
         assert_eq!(codec_to_encoder("hdmv_pgs_subtitle"), "hdmv_pgs_subtitle");
+    }
+
+    #[test]
+    fn audio_conversion_cancels_before_start() {
+        let cancel = AtomicBool::new(true);
+        let dir = tempfile::tempdir().unwrap();
+        let out = convert_audio_to_mp4_cancellable(
+            Path::new("missing.mp3"),
+            &dir.path().join("missing.mp4"),
+            &cancel,
+        )
+        .unwrap();
+        assert!(out.is_none());
     }
 }

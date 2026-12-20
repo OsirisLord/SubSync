@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use subsync_core::{OutputEncoding, PartialFileHash, SaveMode};
 use subsync_platform::{
@@ -123,8 +123,18 @@ pub struct AppConfig {
     /// Custom suffix appended to output filenames.
     #[serde(rename = "custom_suffix")]
     pub custom_suffix: String,
-    /// Per-engine additional CLI arguments.
-    pub custom_engine_args: BTreeMap<String, String>,
+    /// Legacy per-engine extra CLI arguments (`alass_arguments`).
+    #[serde(rename = "alass_arguments")]
+    pub alass_arguments: String,
+    /// Legacy per-engine extra CLI arguments (`ffsubsync_arguments`).
+    #[serde(rename = "ffsubsync_arguments")]
+    pub ffsubsync_arguments: String,
+    /// Legacy per-engine extra CLI arguments (`lapse_arguments`).
+    #[serde(rename = "lapse_arguments")]
+    pub lapse_arguments: String,
+    /// Legacy per-engine extra CLI arguments (`autosubsync_arguments`).
+    #[serde(rename = "autosubsync_arguments")]
+    pub autosubsync_arguments: String,
     /// Legacy ffsubsync option: disable framerate correction.
     #[serde(rename = "ffsubsync_dont_fix_framerate")]
     pub ffsubsync_dont_fix_framerate: bool,
@@ -276,7 +286,10 @@ impl Default for AppConfig {
             keep_extracted_subtitles: false,
             add_tool_prefix: false,
             custom_suffix: String::new(),
-            custom_engine_args: BTreeMap::new(),
+            alass_arguments: String::new(),
+            ffsubsync_arguments: String::new(),
+            lapse_arguments: String::new(),
+            autosubsync_arguments: String::new(),
             ffsubsync_dont_fix_framerate: false,
             ffsubsync_use_golden_section: false,
             ffsubsync_use_pgs_subtitles: true,
@@ -365,6 +378,18 @@ impl AppConfig {
         match serde_json::to_value(Self::default()) {
             Ok(Value::Object(map)) => map,
             _ => Map::new(),
+        }
+    }
+
+    /// Legacy per-engine additional CLI arguments string for `engine`.
+    #[must_use]
+    pub fn engine_arguments(&self, engine: &str) -> &str {
+        match engine.trim().to_ascii_lowercase().as_str() {
+            "alass" => &self.alass_arguments,
+            "ffsubsync" => &self.ffsubsync_arguments,
+            "lapse" => &self.lapse_arguments,
+            "subsync" | "autosubsync" => &self.autosubsync_arguments,
+            _ => "",
         }
     }
 }
@@ -615,6 +640,10 @@ mod tests {
             "autosubsync_max_shift_secs",
             "autosubsync_parallelism",
             "autosubsync_fixed_skew",
+            "alass_arguments",
+            "ffsubsync_arguments",
+            "lapse_arguments",
+            "autosubsync_arguments",
         ] {
             assert!(raw.contains_key(key), "missing default key: {key}");
         }
@@ -624,6 +653,29 @@ mod tests {
         assert_eq!(raw["ffsubsync_vad"], "default");
         assert_eq!(raw["alass_split_penalty"], 7);
         assert_eq!(raw["autosubsync_fixed_skew"], "auto");
+        assert_eq!(raw["alass_arguments"], "");
+    }
+
+    #[test]
+    fn loads_legacy_engine_arguments_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "alass_arguments": "--sub-fps-inc 25.0",
+                "ffsubsync_arguments": "--gss",
+                "lapse_arguments": "--strict",
+                "autosubsync_arguments": "--max_shift_secs 12"
+            }"#,
+        )
+        .unwrap();
+        let cfg = AppConfig::load_from(&path).unwrap();
+        assert_eq!(cfg.engine_arguments("alass"), "--sub-fps-inc 25.0");
+        assert_eq!(cfg.engine_arguments("ffsubsync"), "--gss");
+        assert_eq!(cfg.engine_arguments("lapse"), "--strict");
+        assert_eq!(cfg.engine_arguments("subsync"), "--max_shift_secs 12");
+        assert_eq!(cfg.engine_arguments("autosubsync"), "--max_shift_secs 12");
     }
 
     #[test]
