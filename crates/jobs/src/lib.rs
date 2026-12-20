@@ -13,8 +13,13 @@ use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use subsync_config::AppConfig;
-use subsync_core::{EngineId, OutputEncoding, ProgressEvent, SaveMode, SyncOutcome, SyncStatus};
-use subsync_engines::SyncRequest;
+use subsync_core::{
+    EngineId, OutputEncoding, ProgressEvent, ReferenceKind, SaveMode, SyncOutcome, SyncStatus,
+};
+use subsync_engines::{
+    build_alass_args, build_ffsubsync_args, split_extra_tokens, AlassOptions, FfsubsyncOptions,
+    SyncRequest,
+};
 use subsync_platform::user_desktop_dir;
 use subsync_subtitle::convert::convert_to_srt;
 use subsync_subtitle::encoding::{decode_bytes, encode_text};
@@ -31,12 +36,18 @@ pub enum JobError {
     Io(#[from] std::io::Error),
     #[error("Subtitle error: {0}")]
     Subtitle(#[from] subsync_subtitle::SubtitleError),
+    #[error("Media error: {0}")]
+    Media(#[from] subsync_synchronization::subsync_media::MediaError),
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
     #[error("File not found: {0}")]
     NotFound(String),
     #[error("Unsupported subtitle format: {0}")]
     UnsupportedFormat(String),
+    #[error("Conversion failed for {0}")]
+    ConversionFailed(String),
+    #[error("Operation cancelled")]
+    Cancelled,
 }
 
 /// Options controlling where a synchronized subtitle is written.
@@ -56,6 +67,9 @@ pub struct OutputPathOptions<'a> {
     pub save_mode: Option<SaveMode>,
     /// Override the configured destination folder.
     pub destination_folder: Option<&'a str>,
+    /// The input subtitle was converted to SRT before syncing, so the output
+    /// extension must be `.srt` even in overwrite mode (legacy parity).
+    pub subtitle_was_converted: bool,
 }
 
 /// Return a non-colliding path by appending `_2`, `_3`, ... before the extension.
@@ -122,11 +136,15 @@ pub fn compute_output_path(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("subtitle");
-    let sub_ext = subtitle
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
+    let sub_ext = if options.subtitle_was_converted {
+        ".srt".to_string()
+    } else {
+        subtitle
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default()
+    };
 
     let ref_dir = reference
         .and_then(Path::parent)
@@ -150,7 +168,12 @@ pub fn compute_output_path(
         ),
         SaveMode::OverwriteInput => {
             if suffix.is_empty() {
-                (sub_dir.to_path_buf(), sub_file.to_string(), true)
+                let name = if options.subtitle_was_converted {
+                    format!("{sub_stem}{sub_ext}")
+                } else {
+                    sub_file.to_string()
+                };
+                (sub_dir.to_path_buf(), name, true)
             } else {
                 (
                     sub_dir.to_path_buf(),
@@ -249,6 +272,162 @@ pub fn configured_engine(cfg: &AppConfig) -> Result<Option<EngineId>, JobError> 
         .map_err(|err| JobError::InvalidConfig(format!("invalid sync_tool: {err}")))
 }
 
+/// Subtitle extensions the legacy app treats as subtitle files (upstream `constants.py`).
+pub const SUBTITLE_EXTENSIONS: &[&str] = &[
+    "srt", "vtt", "sbv", "sub", "ass", "ssa", "dfxp", "ttml", "itt", "stl", "idx", "smi",
+];
+
+/// Subtitle input formats each engine can read natively (upstream `supported_formats`).
+/// Anything else among [`SUBTITLE_EXTENSIONS`] is converted to SRT before syncing.
+#[must_use]
+pub fn engine_supported_subtitle_exts(engine: EngineId) -> &'static [&'static str] {
+    match engine {
+        EngineId::Alass => &["srt", "ass", "ssa", "sub", "idx"],
+        EngineId::Ffsubsync => &["srt", "ass", "ssa", "vtt"],
+        EngineId::Lapse => &[
+            "srt", "ass", "ssa", "vtt", "sbv", "ttml", "dfxp", "smi", "sub", "idx",
+        ],
+        EngineId::Autosubsync => &["srt"],
+    }
+}
+
+/// Legacy gate: convert only when the extension IS a subtitle extension but is
+/// not natively supported by the selected engine (upstream `run_sync`).
+#[must_use]
+pub fn subtitle_needs_conversion(path: &Path, engine: EngineId) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    SUBTITLE_EXTENSIONS.contains(&ext.as_str())
+        && !engine_supported_subtitle_exts(engine).contains(&ext.as_str())
+}
+
+/// Convert `source` to SRT inside `temp_dir`, never overwriting existing files.
+/// Returns the created path plus human-readable log lines (legacy parity).
+pub fn convert_subtitle_to_srt(
+    source: &Path,
+    temp_dir: &Path,
+    progress: Option<&Sender<ProgressEvent>>,
+) -> Result<PathBuf, JobError> {
+    let format = subsync_core::SubtitleFormat::from_path(source)
+        .ok_or_else(|| JobError::UnsupportedFormat(source.display().to_string()))?;
+    let raw = std::fs::read(source)?;
+    let (text, _encoding) = decode_bytes(&raw, None, None)?;
+    let srt = convert_to_srt(&text, format)?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("subtitle");
+    let target = pick_unique_path(&temp_dir.join(format!("{stem}.srt")));
+    std::fs::create_dir_all(temp_dir)?;
+    std::fs::write(&target, srt.as_bytes())?;
+    if let Some(tx) = progress {
+        let _ = tx.send(ProgressEvent::Log {
+            line: format!("Converted {} to SRT for synchronization", source.display()),
+        });
+    }
+    Ok(target)
+}
+
+/// Map legacy `alass_*` config values onto the argument builder input.
+#[must_use]
+pub fn alass_options_from_config(cfg: &AppConfig) -> AlassOptions {
+    AlassOptions {
+        disable_fps_guessing: cfg.alass_disable_fps_guessing,
+        disable_speed_optimization: cfg.alass_disable_speed_optimization,
+        split_penalty: cfg.alass_split_penalty,
+        allow_negative_timestamps: cfg.alass_allow_negative_timestamps,
+        interval: cfg.alass_interval,
+        sub_fps_inc: cfg.alass_sub_fps_inc.clone(),
+    }
+}
+
+/// Map legacy `ffsubsync_*` config values onto the argument builder input.
+#[must_use]
+pub fn ffsubsync_options_from_config(cfg: &AppConfig) -> FfsubsyncOptions {
+    FfsubsyncOptions {
+        dont_fix_framerate: cfg.ffsubsync_dont_fix_framerate,
+        use_golden_section: cfg.ffsubsync_use_golden_section,
+        use_pgs_subtitles: cfg.ffsubsync_use_pgs_subtitles,
+        multi_segment_sync: cfg.ffsubsync_multi_segment_sync,
+        split_penalty: cfg.ffsubsync_split_penalty,
+        vad: cfg.ffsubsync_vad.clone(),
+        skip_sync_on_low_quality: cfg.ffsubsync_skip_sync_on_low_quality,
+        quality_max_offset_seconds: cfg.ffsubsync_quality_max_offset_seconds,
+        max_offset_seconds: cfg.ffsubsync_max_offset_seconds,
+        segment_count: cfg.ffsubsync_segment_count,
+        skip_intro_outro: cfg.ffsubsync_skip_intro_outro,
+        audio_track: cfg.ffsubsync_audio_track,
+        max_duration_seconds: cfg.ffsubsync_max_duration_seconds,
+        strict: cfg.ffsubsync_strict,
+    }
+}
+
+/// Build the full engine argument list from config, mirroring upstream
+/// `build_cmd`: built-in options first (extras suppress overridden flags),
+/// `<tool>_arguments` extras plus caller extras appended last.
+#[must_use]
+pub fn build_engine_custom_args(
+    cfg: &AppConfig,
+    engine: EngineId,
+    caller_extra: &[String],
+) -> Vec<String> {
+    let mut extra = split_extra_tokens(cfg.engine_arguments(engine.as_str()));
+    extra.extend(caller_extra.iter().cloned());
+    match engine {
+        EngineId::Alass => {
+            let built = build_alass_args(&alass_options_from_config(cfg), &extra);
+            built.args
+        }
+        EngineId::Ffsubsync => {
+            let built = build_ffsubsync_args(&ffsubsync_options_from_config(cfg), &extra);
+            for warning in &built.warnings {
+                eprintln!("warning: {warning}");
+            }
+            built.args
+        }
+        // LAPSE / AutoSubSync engines are not compiled yet (Stage 3/4 of
+        // ADR-002); forward the raw extra tokens like upstream does.
+        EngineId::Lapse | EngineId::Autosubsync => extra,
+    }
+}
+
+/// Validate that both sync inputs exist and are readable (upstream `run_sync` gates).
+pub fn validate_sync_inputs(reference: &Path, subtitle: &Path) -> Result<(), JobError> {
+    let ref_missing = !reference.exists();
+    let sub_missing = !subtitle.exists();
+    if ref_missing && sub_missing {
+        return Err(JobError::NotFound(format!(
+            "Reference and subtitle files do not exist: {} / {}",
+            reference.display(),
+            subtitle.display()
+        )));
+    }
+    if ref_missing {
+        return Err(JobError::NotFound(format!(
+            "Reference file does not exist: {}",
+            reference.display()
+        )));
+    }
+    if sub_missing {
+        return Err(JobError::NotFound(format!(
+            "Subtitle file does not exist: {}",
+            subtitle.display()
+        )));
+    }
+    for (role, path) in [("reference", reference), ("subtitle", subtitle)] {
+        if std::fs::File::open(path).is_err() {
+            return Err(JobError::InvalidConfig(format!(
+                "Could not access {role} file: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Options for a single end-to-end sync operation.
 #[derive(Debug, Clone, Default)]
 pub struct SyncJobOptions {
@@ -283,8 +462,10 @@ impl SyncJobResult {
     }
 }
 
-/// Run one complete sync job: validate, resolve output path, backup if needed,
-/// optionally use an embedded reference, run the engine, and normalize output encoding.
+/// Run one complete sync job: validate inputs, pre-convert subtitle formats the
+/// engine cannot read and audio-only references, resolve the output path, back
+/// up if needed, optionally use an embedded reference, run the engine, clean up
+/// temporaries, and normalize output encoding. Mirrors upstream `run_sync` gates.
 pub fn execute_sync(
     cfg: &AppConfig,
     reference: &Path,
@@ -294,24 +475,18 @@ pub fn execute_sync(
     cancel: &AtomicBool,
     progress: Option<&Sender<ProgressEvent>>,
 ) -> Result<SyncJobResult, JobError> {
-    if !reference.exists() {
-        return Err(JobError::NotFound(format!(
-            "Reference not found: {}",
-            reference.display()
-        )));
-    }
-    if !subtitle.exists() {
-        return Err(JobError::NotFound(format!(
-            "Subtitle not found: {}",
-            subtitle.display()
-        )));
-    }
+    validate_sync_inputs(reference, subtitle)?;
 
     let output_encoding = opts
         .output_encoding
         .clone()
         .unwrap_or_else(|| cfg.output_encoding.clone());
-    let engine_name = engine_override
+    let engine_id = match engine_override {
+        Some(engine) => Some(engine),
+        None => configured_engine(cfg)?,
+    };
+    let engine_for_gates = engine_id.unwrap_or(EngineId::Ffsubsync);
+    let engine_name = engine_id
         .map(|e| e.as_str().to_string())
         .unwrap_or_else(|| {
             if cfg.sync_tool.is_empty() {
@@ -320,6 +495,88 @@ pub fn execute_sync(
                 cfg.sync_tool.clone()
             }
         });
+
+    // Conversion temp directory: next to an explicit output when given,
+    // otherwise next to the input subtitle (upstream parity).
+    let conversion_dir = opts
+        .explicit_output
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(
+            || {
+                subtitle
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf()
+            },
+            Path::to_path_buf,
+        );
+
+    // (path, keep_after_run) — kept files are never deleted (legacy flags).
+    let mut converted_temp_files: Vec<(PathBuf, bool)> = Vec::new();
+
+    // Pre-run subtitle conversion for formats the engine cannot read natively.
+    let effective_subtitle;
+    let mut subtitle_was_converted = false;
+    if subtitle_needs_conversion(subtitle, engine_for_gates) {
+        let converted = convert_subtitle_to_srt(subtitle, &conversion_dir, progress)
+            .map_err(|err| JobError::ConversionFailed(format!("{}: {err}", subtitle.display())))?;
+        effective_subtitle = converted;
+        subtitle_was_converted = true;
+        converted_temp_files.push((effective_subtitle.clone(), cfg.keep_converted_subtitles));
+    } else {
+        effective_subtitle = subtitle.to_path_buf();
+    }
+
+    // Audio-only references are wrapped into an audio-only .mp4 next to them
+    // (remux first, AAC re-encode fallback) because sync tools expect a container.
+    let mut effective_reference = reference.to_path_buf();
+    if classify_reference(&effective_reference) == ReferenceKind::Audio {
+        if let Some(tx) = progress {
+            let _ = tx.send(ProgressEvent::Log {
+                line: format!(
+                    "Converting audio reference {} to MP4...",
+                    effective_reference.display()
+                ),
+            });
+        }
+        let target = pick_unique_path(&effective_reference.with_extension("mp4"));
+        let converted = subsync_synchronization::subsync_media::convert_audio_to_mp4_cancellable(
+            &effective_reference,
+            &target,
+            cancel,
+        );
+        match converted {
+            Ok(Some(path)) => {
+                effective_reference = path;
+                converted_temp_files
+                    .push((effective_reference.clone(), cfg.keep_converted_audio_files));
+            }
+            Ok(None) => return Err(JobError::Cancelled),
+            Err(err) => {
+                return Err(JobError::ConversionFailed(reference.display().to_string()))
+                    .inspect_err(|_| {
+                        if let Some(tx) = progress {
+                            let _ = tx.send(ProgressEvent::Log {
+                                line: format!("Audio conversion failed: {err}"),
+                            });
+                        }
+                    });
+            }
+        }
+    }
+
+    // Reference subtitle conversion when the engine cannot read it natively.
+    if subtitle_needs_conversion(&effective_reference, engine_for_gates) {
+        let converted = convert_subtitle_to_srt(&effective_reference, &conversion_dir, progress)
+            .map_err(|err| {
+                JobError::ConversionFailed(format!("{}: {err}", effective_reference.display()))
+            })?;
+        effective_reference = converted.clone();
+        converted_temp_files.push((converted, cfg.keep_converted_subtitles));
+    }
+
     let out_path = compute_output_path(
         Some(reference),
         subtitle,
@@ -332,6 +589,7 @@ pub fn execute_sync(
             engine_name: Some(&engine_name),
             save_mode: opts.save_mode,
             destination_folder: opts.destination_folder.as_deref(),
+            subtitle_was_converted,
         },
     );
     if let Some(parent) = out_path.parent() {
@@ -359,12 +617,21 @@ pub fn execute_sync(
         sync_extracted_tracks_against_audio: cfg.sync_extracted_tracks_against_audio,
         progress,
     };
-    let prepared =
-        prepare_sync_reference(reference, subtitle, ref_output_dir, &ref_options, cancel);
+    let prepared = prepare_sync_reference(
+        &effective_reference,
+        &effective_subtitle,
+        ref_output_dir,
+        &ref_options,
+        cancel,
+    );
+
+    // Legacy engine argument builder: config-driven options first, extras last.
+    let custom_args = build_engine_custom_args(cfg, engine_for_gates, &opts.custom_args);
+
     let req = SyncRequest {
         reference_kind: classify_reference(&prepared.effective_reference),
         reference_path: prepared.effective_reference.clone(),
-        subtitle_path: subtitle.to_path_buf(),
+        subtitle_path: effective_subtitle,
         output_path: out_path.clone(),
         encoding_override: opts
             .encoding_override
@@ -375,10 +642,18 @@ pub fn execute_sync(
             .clone()
             .or_else(|| cfg.language_hint.clone()),
         output_encoding: output_encoding.clone(),
-        custom_args: opts.custom_args.clone(),
+        custom_args,
     };
-    let outcome = run_sync(&req, engine_override, cancel, progress);
+    let outcome = run_sync(&req, engine_id, cancel, progress);
     prepared.cleanup(cfg.keep_extracted_subtitles);
+
+    // Remove converted temporaries unless the keep flags say otherwise
+    // (upstream `finally` block cleanup).
+    for (path, keep) in &converted_temp_files {
+        if !keep {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 
     let ok = matches!(
         outcome.status,
@@ -662,5 +937,128 @@ mod tests {
         assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("00:00:01,500 --> 00:00:05,000"));
+    }
+
+    #[test]
+    fn converted_subtitle_forces_srt_output_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("movie.ttml");
+        std::fs::write(&sub, b"<tt/>").unwrap();
+        let options = OutputPathOptions {
+            subtitle_was_converted: true,
+            ..OutputPathOptions::default()
+        };
+        let out = compute_output_path(None, &sub, &cfg(), &options);
+        assert_eq!(out, dir.path().join("movie.srt"));
+
+        // Overwrite mode with a converted subtitle also lands on .srt.
+        let mut overwrite = cfg();
+        overwrite.save_mode = SaveMode::OverwriteInput;
+        let out = compute_output_path(None, &sub, &overwrite, &options);
+        assert_eq!(out, dir.path().join("movie.srt"));
+
+        // Without conversion the original extension is preserved.
+        let out = compute_output_path(None, &sub, &overwrite, &OutputPathOptions::default());
+        assert_eq!(out, dir.path().join("movie.ttml"));
+    }
+
+    #[test]
+    fn conversion_gate_matches_engine_supported_formats() {
+        let srt = Path::new("movie.srt");
+        let idx = Path::new("movie.idx");
+        let ttml = Path::new("movie.ttml");
+        let unknown = Path::new("movie.bin");
+
+        // alass reads srt/sub/idx natively but not TTML.
+        assert!(!subtitle_needs_conversion(srt, EngineId::Alass));
+        assert!(!subtitle_needs_conversion(idx, EngineId::Alass));
+        assert!(subtitle_needs_conversion(ttml, EngineId::Alass));
+
+        // ffsubsync (native) supports srt/ass/ssa/vtt upstream; .sub converts.
+        assert!(!subtitle_needs_conversion(srt, EngineId::Ffsubsync));
+        assert!(subtitle_needs_conversion(
+            Path::new("movie.sub"),
+            EngineId::Ffsubsync
+        ));
+        assert!(subtitle_needs_conversion(idx, EngineId::Ffsubsync));
+
+        // Non-subtitle extensions are passed through untouched (upstream gate).
+        assert!(!subtitle_needs_conversion(unknown, EngineId::Alass));
+        // autosubsync reads only SRT.
+        assert!(subtitle_needs_conversion(
+            Path::new("movie.ass"),
+            EngineId::Autosubsync
+        ));
+    }
+
+    #[test]
+    fn convert_subtitle_to_srt_writes_unique_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("clip.sbv");
+        std::fs::write(
+            &source,
+            "0:00:01.000,0:00:02.000\nHello\n\n0:00:03.000,0:00:04.000\nWorld\n",
+        )
+        .unwrap();
+        let converted = convert_subtitle_to_srt(&source, dir.path(), None).unwrap();
+        assert_eq!(converted, dir.path().join("clip.srt"));
+        let text = std::fs::read_to_string(&converted).unwrap();
+        assert!(text.contains("00:00:01,000 --> 00:00:02,000"));
+
+        // A second conversion never overwrites the first result.
+        let second = convert_subtitle_to_srt(&source, dir.path(), None).unwrap();
+        assert_eq!(second, dir.path().join("clip_2.srt"));
+    }
+
+    #[test]
+    fn build_engine_custom_args_maps_legacy_config() {
+        let c = AppConfig {
+            alass_disable_fps_guessing: true,
+            alass_split_penalty: 5,
+            alass_sub_fps_inc: "23.976".into(),
+            alass_arguments: "--extra-flag".into(),
+            ..AppConfig::default()
+        };
+        let args = build_engine_custom_args(&c, EngineId::Alass, &[]);
+        assert_eq!(
+            args,
+            vec![
+                "--disable-fps-guessing",
+                "--split-penalty",
+                "5",
+                "--sub-fps-inc",
+                "23.976",
+                "--extra-flag",
+            ]
+        );
+
+        // Defaults emit nothing beyond upstream's always-on ffsubsync PGS flag.
+        let c = AppConfig::default();
+        let args = build_engine_custom_args(&c, EngineId::Ffsubsync, &[]);
+        assert_eq!(args, vec!["--pgs-ref-stream"]);
+
+        // Caller extras are appended after config extras.
+        let c = AppConfig {
+            ffsubsync_arguments: "--from-config".into(),
+            ..AppConfig::default()
+        };
+        let args = build_engine_custom_args(&c, EngineId::Ffsubsync, &["--from-cli".to_string()]);
+        assert!(args.ends_with(&["--from-config".to_string(), "--from-cli".to_string()]));
+    }
+
+    #[test]
+    fn validate_sync_inputs_reports_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("sub.srt");
+        std::fs::write(&existing, b"1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+        let missing = dir.path().join("missing.mkv");
+
+        let err = validate_sync_inputs(&missing, &missing).unwrap_err();
+        assert!(err.to_string().contains("do not exist"));
+        let err = validate_sync_inputs(&missing, &existing).unwrap_err();
+        assert!(err.to_string().contains("Reference file does not exist"));
+        let err = validate_sync_inputs(&existing, &missing).unwrap_err();
+        assert!(err.to_string().contains("Subtitle file does not exist"));
+        assert!(validate_sync_inputs(&existing, &existing).is_ok());
     }
 }
