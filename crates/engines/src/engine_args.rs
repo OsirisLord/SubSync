@@ -309,7 +309,8 @@ pub fn build_ffsubsync_args(opts: &FfsubsyncOptions, extra_tokens: &[String]) ->
         emit_flag_option(&mut args, extra_tokens, "--gss", None);
     }
     // Special case: emitted whenever truthy (upstream ignores the default here).
-    if !is_flag_in_extra(&["--pgs-ref-stream", "--pgsstream"], extra_tokens) && opts.use_pgs_subtitles
+    if !is_flag_in_extra(&["--pgs-ref-stream", "--pgsstream"], extra_tokens)
+        && opts.use_pgs_subtitles
     {
         args.push("--pgs-ref-stream".to_string());
     }
@@ -378,7 +379,12 @@ pub fn build_ffsubsync_args(opts: &FfsubsyncOptions, extra_tokens: &[String]) ->
     }
     // Special case: audio track selection aliases.
     if !is_flag_in_extra(
-        &["--reference-stream", "--refstream", "--reference-track", "--reftrack"],
+        &[
+            "--reference-stream",
+            "--refstream",
+            "--reference-track",
+            "--reftrack",
+        ],
         extra_tokens,
     ) && opts.audio_track >= 0
     {
@@ -386,7 +392,8 @@ pub fn build_ffsubsync_args(opts: &FfsubsyncOptions, extra_tokens: &[String]) ->
         args.push(format!("a:{}", opts.audio_track));
     }
     // Special case: max duration.
-    if !is_flag_in_extra(&["--max-duration-seconds"], extra_tokens) && opts.max_duration_seconds > 0 {
+    if !is_flag_in_extra(&["--max-duration-seconds"], extra_tokens) && opts.max_duration_seconds > 0
+    {
         args.push("--max-duration-seconds".to_string());
         args.push(opts.max_duration_seconds.to_string());
     }

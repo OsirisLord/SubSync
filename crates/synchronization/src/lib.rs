@@ -22,6 +22,10 @@ pub use reference::{
     prepare_sync_reference, should_extract_subtitles, PreparedReference, ReferenceOptions,
 };
 
+/// Facade re-export: media helpers (audio wrapping, probing) stay reachable
+/// through the orchestration layer without adding a direct dependency edge.
+pub use subsync_media;
+
 /// Infer [`ReferenceKind`] from a file path extension.
 #[must_use]
 pub fn classify_reference(path: &Path) -> ReferenceKind {
