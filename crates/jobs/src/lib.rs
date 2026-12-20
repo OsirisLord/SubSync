@@ -374,6 +374,9 @@ pub fn build_engine_custom_args(
     match engine {
         EngineId::Alass => {
             let built = build_alass_args(&alass_options_from_config(cfg), &extra);
+            for warning in &built.warnings {
+                eprintln!("warning: {warning}");
+            }
             built.args
         }
         EngineId::Ffsubsync => {

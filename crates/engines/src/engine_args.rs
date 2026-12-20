@@ -5,22 +5,33 @@
 
 //! Legacy-compatible engine argument builder.
 //!
-//! Mirrors upstream `_append_opts` semantics exactly:
+//! Mirrors upstream `_append_opts` semantics exactly, driven by per-tool
+//! option tables (`ALASS_SPECS`, `FFSUBSYNC_SPECS`) that mirror the upstream
+//! `constants.py` declaration order (`options` merged before
+//! `other_options`):
 //!
-//! * Options are emitted only when their configured value differs from the
-//!   option default (checkboxes emit their flag, value options emit
-//!   `flag value`).
-//! * Extra `<tool>_arguments` tokens always win: an option whose flag (or any
-//!   of its aliases / `no_split` counterpart) appears in the extra tokens is
-//!   skipped entirely, and extras are appended after all built-in options.
-//! * `_is_flag_in_extra` compares the whole cleaned token (`token.split("=")[0]`)
-//!   against the flag — there is no prefix or base-flag matching.
-//! * Dropdown options are validated against their allowed values; an invalid
-//!   value falls back to the default and produces a warning.
-//! * Special cases: `alass` `split_penalty` (`-1` → `--no-split`, flags
-//!   `-p/--split-penalty/-l/--no-split` detect an override), `ffsubsync`
-//!   `audio_track` (→ `--reference-stream a:N`), `max_duration_seconds` and
+//! * One generic loop emits every option: the runtime value falls back to the
+//!   spec default when unset (`config.get(f"{tool}_{name}", default)`), and a
+//!   value that differs from the default emits its flag — checkboxes emit the
+//!   bare flag, sliders/dropdowns emit `flag value`.
+//! * Dropdown options are validated against their allowed `values`; an
+//!   invalid value falls back to the default and produces a warning.
+//! * Extra `<tool>_arguments` tokens always win: an option whose flag (or its
+//!   `no_split` counterpart) appears in the extras is skipped entirely, and
+//!   extras are appended after all built-in options.
+//! * `_is_flag_in_extra` compares the whole cleaned token
+//!   (`token.split("=")[0]`) against the flag — there is no prefix or
+//!   base-flag matching. Consequence preserved as a quirk: a flag declared
+//!   with an embedded value (`--speed-optimization=0`) can never be
+//!   suppressed by extras, because the cleaned token strips the `=` part.
+//! * Special cases keyed by tool+option, mirroring the upstream if/elif
+//!   chain: `alass` `split_penalty` (`-1` → `--no-split`, override detection
+//!   covers `-p/--split-penalty/-l/--no-split`), `ffsubsync` `audio_track`
+//!   (→ `--reference-stream a:N`), `max_duration_seconds` and
 //!   `use_pgs_subtitles`.
+
+use std::borrow::Cow;
+use std::fmt;
 
 /// Built engine arguments plus non-fatal validation warnings.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -119,59 +130,300 @@ pub fn is_flag_in_extra(flags: &[&str], extra_tokens: &[String]) -> bool {
     })
 }
 
-/// Push `flag value` unless the user already supplied the flag in extras.
-fn emit_value_option(
-    args: &mut Vec<String>,
-    extra: &[String],
-    flag: &str,
-    value: &str,
-    no_split_flag: Option<&str>,
-) {
-    let mut flags = vec![flag];
-    if let Some(no_split) = no_split_flag {
-        flags.push(no_split);
-    }
-    if is_flag_in_extra(&flags, extra) {
-        return;
-    }
-    args.push(flag.to_string());
-    args.push(value.to_string());
+/// A single option value, mirroring the dynamic values upstream stores in
+/// `constants.py` and the user config (bool, int, or string).
+///
+/// `Cow` lets the static spec tables borrow their defaults while runtime
+/// config values stay owned; comparison is by content either way.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionValue {
+    Bool(bool),
+    Int(i64),
+    Str(Cow<'static, str>),
 }
 
-/// Push a bare flag unless the user already supplied it in extras.
-fn emit_flag_option(
-    args: &mut Vec<String>,
-    extra: &[String],
-    flag: &str,
-    no_split_flag: Option<&str>,
-) {
-    let mut flags = vec![flag];
-    if let Some(no_split) = no_split_flag {
-        flags.push(no_split);
+impl fmt::Display for OptionValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OptionValue::Bool(b) => write!(f, "{b}"),
+            OptionValue::Int(i) => write!(f, "{i}"),
+            OptionValue::Str(s) => write!(f, "{s}"),
+        }
     }
-    if is_flag_in_extra(&flags, extra) {
-        return;
-    }
-    args.push(flag.to_string());
 }
 
-/// Validate a dropdown value against its allowed list, falling back to the
-/// default with a warning (upstream behavior).
-fn validated_dropdown(
-    value: &str,
-    default: &str,
-    allowed: &[&str],
-    name: &str,
-    warnings: &mut Vec<String>,
-) -> String {
-    if allowed.is_empty() || allowed.contains(&value) {
-        return value.to_string();
+impl OptionValue {
+    /// Python-style truthiness (`if val:`), used by the special cases.
+    fn is_truthy(&self) -> bool {
+        match self {
+            OptionValue::Bool(b) => *b,
+            OptionValue::Int(i) => *i != 0,
+            OptionValue::Str(s) => !s.is_empty(),
+        }
     }
-    warnings.push(format!(
-        "Invalid value {value:?} for {name} (expected one of {allowed:?}). Falling back to default {default:?}."
-    ));
-    default.to_string()
+
+    /// `%r`-style rendering for warning messages (`Str` keeps its quotes).
+    fn repr(&self) -> String {
+        match self {
+            OptionValue::Str(s) => format!("{s:?}"),
+            other => other.to_string(),
+        }
+    }
 }
+
+/// How an option is presented upstream; only `Dropdown` triggers validation
+/// (mirrors the `opt.get("type") == "dropdown"` check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    Checkbox,
+    Slider,
+    Dropdown,
+}
+
+/// Tool-specific special handling, mirroring the upstream if/elif chain in
+/// `_append_opts` (each special case `continue`s past the general path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecialCase {
+    /// `alass` `split_penalty`: `-1` → `--no-split`, `-p/--split-penalty/
+    /// -l/--no-split` detect an extras override.
+    AlassSplitPenalty,
+    /// `ffsubsync` `audio_track`: `>= 0` → `--reference-stream a:N`, four
+    /// alias flags detect an extras override.
+    FfsubsyncAudioTrack,
+    /// `ffsubsync` `max_duration_seconds`: `> 0` emits the value.
+    FfsubsyncMaxDuration,
+    /// `ffsubsync` `use_pgs_subtitles`: emitted whenever truthy, regardless
+    /// of its `true` default.
+    FfsubsyncPgs,
+}
+
+/// Static description of one sync-tool option, mirroring an upstream
+/// `constants.py` option entry (declaration order preserved: `options`
+/// merged before `other_options`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionSpec {
+    pub name: &'static str,
+    pub kind: OptionKind,
+    /// CLI flag; `None` for GUI-only options (nothing is ever emitted).
+    pub argument: Option<&'static str>,
+    pub default: OptionValue,
+    /// Allowed values for `Dropdown` options.
+    pub values: &'static [&'static str],
+    /// Counterpart flag emitted for `-1` (`alass` `--no-split`).
+    pub no_split_argument: Option<&'static str>,
+    pub special: Option<SpecialCase>,
+}
+
+/// `alass` option table, mirroring upstream `constants.py` exactly
+/// (`check_video_for_subtitles` is a GUI-only checkbox with no CLI flag).
+pub const ALASS_SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "check_video_for_subtitles",
+        kind: OptionKind::Checkbox,
+        argument: None,
+        default: OptionValue::Bool(true),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "disable_fps_guessing",
+        kind: OptionKind::Checkbox,
+        argument: Some("--disable-fps-guessing"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    // Upstream declares this flag with an embedded value: `--speed-optimization=0`.
+    OptionSpec {
+        name: "disable_speed_optimization",
+        kind: OptionKind::Checkbox,
+        argument: Some("--speed-optimization=0"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "split_penalty",
+        kind: OptionKind::Slider,
+        argument: Some("--split-penalty"),
+        default: OptionValue::Int(7),
+        values: &[],
+        no_split_argument: Some("--no-split"),
+        special: Some(SpecialCase::AlassSplitPenalty),
+    },
+    // Upstream `other_options` follow.
+    OptionSpec {
+        name: "allow_negative_timestamps",
+        kind: OptionKind::Checkbox,
+        argument: Some("--allow-negative-timestamps"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "interval",
+        kind: OptionKind::Slider,
+        argument: Some("--interval"),
+        default: OptionValue::Int(1),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "sub_fps_inc",
+        kind: OptionKind::Dropdown,
+        argument: Some("--sub-fps-inc"),
+        default: OptionValue::Str(Cow::Borrowed("30.0")),
+        values: &["30.0", "23.976", "24.0", "25.0", "29.97"],
+        no_split_argument: None,
+        special: None,
+    },
+];
+
+/// `ffsubsync` option table, mirroring upstream `constants.py` exactly
+/// (`audio_track` / `max_duration_seconds` are GUI-only upstream: no
+/// `argument`, handled by special cases).
+pub const FFSUBSYNC_SPECS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "dont_fix_framerate",
+        kind: OptionKind::Checkbox,
+        argument: Some("--no-fix-framerate"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "use_golden_section",
+        kind: OptionKind::Checkbox,
+        argument: Some("--gss"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "use_pgs_subtitles",
+        kind: OptionKind::Checkbox,
+        argument: Some("--pgs-ref-stream"),
+        default: OptionValue::Bool(true),
+        values: &[],
+        no_split_argument: None,
+        special: Some(SpecialCase::FfsubsyncPgs),
+    },
+    OptionSpec {
+        name: "multi_segment_sync",
+        kind: OptionKind::Checkbox,
+        argument: Some("--multi-segment-sync"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "split_penalty",
+        kind: OptionKind::Slider,
+        argument: Some("--split-penalty"),
+        default: OptionValue::Int(-1),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "vad",
+        kind: OptionKind::Dropdown,
+        argument: Some("--vad"),
+        default: OptionValue::Str(Cow::Borrowed("default")),
+        values: &[
+            "default",
+            "subs_then_webrtc",
+            "subs_then_auditok",
+            "subs_then_silero",
+            "webrtc",
+            "auditok",
+            "silero",
+        ],
+        no_split_argument: None,
+        special: None,
+    },
+    // Upstream `other_options` follow.
+    OptionSpec {
+        name: "skip_sync_on_low_quality",
+        kind: OptionKind::Checkbox,
+        argument: Some("--skip-sync-on-low-quality"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "quality_max_offset_seconds",
+        kind: OptionKind::Slider,
+        argument: Some("--quality-max-offset-seconds"),
+        default: OptionValue::Int(30),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "max_offset_seconds",
+        kind: OptionKind::Slider,
+        argument: Some("--max-offset-seconds"),
+        default: OptionValue::Int(60),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "segment_count",
+        kind: OptionKind::Slider,
+        argument: Some("--segment-count"),
+        default: OptionValue::Int(8),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "skip_intro_outro",
+        kind: OptionKind::Checkbox,
+        argument: Some("--skip-intro-outro"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+    OptionSpec {
+        name: "audio_track",
+        kind: OptionKind::Slider,
+        argument: None,
+        default: OptionValue::Int(-1),
+        values: &[],
+        no_split_argument: None,
+        special: Some(SpecialCase::FfsubsyncAudioTrack),
+    },
+    OptionSpec {
+        name: "max_duration_seconds",
+        kind: OptionKind::Slider,
+        argument: None,
+        default: OptionValue::Int(0),
+        values: &[],
+        no_split_argument: None,
+        special: Some(SpecialCase::FfsubsyncMaxDuration),
+    },
+    OptionSpec {
+        name: "strict",
+        kind: OptionKind::Checkbox,
+        argument: Some("--strict"),
+        default: OptionValue::Bool(false),
+        values: &[],
+        no_split_argument: None,
+        special: None,
+    },
+];
 
 /// Legacy `alass` option values (defaults match upstream `constants.py`).
 #[derive(Debug, Clone, PartialEq)]
@@ -199,55 +451,23 @@ impl Default for AlassOptions {
     }
 }
 
-/// Build the `alass` option arguments (`check_video_for_subtitles` is a
-/// GUI-only option upstream and never produces a CLI flag).
-#[must_use]
-pub fn build_alass_args(opts: &AlassOptions, extra_tokens: &[String]) -> BuiltArgs {
-    let mut built = BuiltArgs::default();
-    let mut args = Vec::new();
-
-    if opts.disable_fps_guessing {
-        emit_flag_option(&mut args, extra_tokens, "--disable-fps-guessing", None);
-    }
-    // Upstream declares this flag with an embedded value: `--speed-optimization=0`.
-    if opts.disable_speed_optimization {
-        emit_flag_option(&mut args, extra_tokens, "--speed-optimization=0", None);
-    }
-    // Special case: split penalty override detection covers the short flags too.
-    if !is_flag_in_extra(&["-p", "--split-penalty", "-l", "--no-split"], extra_tokens) {
-        if opts.split_penalty == -1 {
-            args.push("--no-split".to_string());
-        } else if opts.split_penalty != 7 {
-            args.push("--split-penalty".to_string());
-            args.push(opts.split_penalty.to_string());
+impl AlassOptions {
+    /// Resolve a spec name to its runtime value; `None` falls back to the
+    /// spec default (mirrors `config.get(f"alass_{name}", default)`).
+    fn resolve(&self, name: &str) -> Option<OptionValue> {
+        match name {
+            "disable_fps_guessing" => Some(OptionValue::Bool(self.disable_fps_guessing)),
+            "disable_speed_optimization" => {
+                Some(OptionValue::Bool(self.disable_speed_optimization))
+            }
+            "split_penalty" => Some(OptionValue::Int(self.split_penalty)),
+            "allow_negative_timestamps" => Some(OptionValue::Bool(self.allow_negative_timestamps)),
+            "interval" => Some(OptionValue::Int(self.interval)),
+            "sub_fps_inc" => Some(OptionValue::Str(Cow::Owned(self.sub_fps_inc.clone()))),
+            // GUI-only upstream: no config value reaches the builder.
+            _ => None,
         }
     }
-    if opts.allow_negative_timestamps {
-        emit_flag_option(&mut args, extra_tokens, "--allow-negative-timestamps", None);
-    }
-    if opts.interval != 1 {
-        emit_value_option(
-            &mut args,
-            extra_tokens,
-            "--interval",
-            &opts.interval.to_string(),
-            None,
-        );
-    }
-    let fps = validated_dropdown(
-        &opts.sub_fps_inc,
-        "30.0",
-        &["30.0", "23.976", "24.0", "25.0", "29.97"],
-        "alass_sub_fps_inc",
-        &mut built.warnings,
-    );
-    if fps != "30.0" {
-        emit_value_option(&mut args, extra_tokens, "--sub-fps-inc", &fps, None);
-    }
-
-    args.extend(extra_tokens.iter().cloned());
-    built.args = args;
-    built
 }
 
 /// Legacy `ffsubsync` option values (defaults match upstream `constants.py`).
@@ -295,115 +515,211 @@ impl Default for FfsubsyncOptions {
     }
 }
 
-/// Build the `ffsubsync` option arguments, mirroring upstream declaration
-/// order (`options` first, then `other_options`).
+impl FfsubsyncOptions {
+    /// Resolve a spec name to its runtime value; `None` falls back to the
+    /// spec default (mirrors `config.get(f"ffsubsync_{name}", default)`).
+    fn resolve(&self, name: &str) -> Option<OptionValue> {
+        match name {
+            "dont_fix_framerate" => Some(OptionValue::Bool(self.dont_fix_framerate)),
+            "use_golden_section" => Some(OptionValue::Bool(self.use_golden_section)),
+            "use_pgs_subtitles" => Some(OptionValue::Bool(self.use_pgs_subtitles)),
+            "multi_segment_sync" => Some(OptionValue::Bool(self.multi_segment_sync)),
+            "split_penalty" => Some(OptionValue::Int(self.split_penalty)),
+            "vad" => Some(OptionValue::Str(Cow::Owned(self.vad.clone()))),
+            "skip_sync_on_low_quality" => Some(OptionValue::Bool(self.skip_sync_on_low_quality)),
+            "quality_max_offset_seconds" => Some(OptionValue::Int(self.quality_max_offset_seconds)),
+            "max_offset_seconds" => Some(OptionValue::Int(self.max_offset_seconds)),
+            "segment_count" => Some(OptionValue::Int(self.segment_count)),
+            "skip_intro_outro" => Some(OptionValue::Bool(self.skip_intro_outro)),
+            "audio_track" => Some(OptionValue::Int(self.audio_track)),
+            "max_duration_seconds" => Some(OptionValue::Int(self.max_duration_seconds)),
+            "strict" => Some(OptionValue::Bool(self.strict)),
+            _ => None,
+        }
+    }
+}
+
+/// Generic `_append_opts` port: emit every option in table order, then the
+/// extra tokens. `resolve_value` supplies per-option runtime values; `None`
+/// falls back to the spec default.
 #[must_use]
-pub fn build_ffsubsync_args(opts: &FfsubsyncOptions, extra_tokens: &[String]) -> BuiltArgs {
+pub fn build_tool_args(
+    tool: &str,
+    specs: &[OptionSpec],
+    resolve_value: impl Fn(&str) -> Option<OptionValue>,
+    extra_tokens: &[String],
+) -> BuiltArgs {
     let mut built = BuiltArgs::default();
     let mut args = Vec::new();
 
-    if opts.dont_fix_framerate {
-        emit_flag_option(&mut args, extra_tokens, "--no-fix-framerate", None);
-    }
-    if opts.use_golden_section {
-        emit_flag_option(&mut args, extra_tokens, "--gss", None);
-    }
-    // Special case: emitted whenever truthy (upstream ignores the default here).
-    if !is_flag_in_extra(&["--pgs-ref-stream", "--pgsstream"], extra_tokens)
-        && opts.use_pgs_subtitles
-    {
-        args.push("--pgs-ref-stream".to_string());
-    }
-    if opts.multi_segment_sync {
-        emit_flag_option(&mut args, extra_tokens, "--multi-segment-sync", None);
-    }
-    if opts.split_penalty != -1 {
-        emit_value_option(
-            &mut args,
-            extra_tokens,
-            "--split-penalty",
-            &opts.split_penalty.to_string(),
-            None,
-        );
-    }
-    let vad = validated_dropdown(
-        &opts.vad,
-        "default",
-        &[
-            "default",
-            "subs_then_webrtc",
-            "subs_then_auditok",
-            "subs_then_silero",
-            "webrtc",
-            "auditok",
-            "silero",
-        ],
-        "ffsubsync_vad",
-        &mut built.warnings,
-    );
-    if vad != "default" {
-        emit_value_option(&mut args, extra_tokens, "--vad", &vad, None);
-    }
-    if opts.skip_sync_on_low_quality {
-        emit_flag_option(&mut args, extra_tokens, "--skip-sync-on-low-quality", None);
-    }
-    if opts.quality_max_offset_seconds != 30 {
-        emit_value_option(
-            &mut args,
-            extra_tokens,
-            "--quality-max-offset-seconds",
-            &opts.quality_max_offset_seconds.to_string(),
-            None,
-        );
-    }
-    if opts.max_offset_seconds != 60 {
-        emit_value_option(
-            &mut args,
-            extra_tokens,
-            "--max-offset-seconds",
-            &opts.max_offset_seconds.to_string(),
-            None,
-        );
-    }
-    if opts.segment_count != 8 {
-        emit_value_option(
-            &mut args,
-            extra_tokens,
-            "--segment-count",
-            &opts.segment_count.to_string(),
-            None,
-        );
-    }
-    if opts.skip_intro_outro {
-        emit_flag_option(&mut args, extra_tokens, "--skip-intro-outro", None);
-    }
-    // Special case: audio track selection aliases.
-    if !is_flag_in_extra(
-        &[
-            "--reference-stream",
-            "--refstream",
-            "--reference-track",
-            "--reftrack",
-        ],
-        extra_tokens,
-    ) && opts.audio_track >= 0
-    {
-        args.push("--reference-stream".to_string());
-        args.push(format!("a:{}", opts.audio_track));
-    }
-    // Special case: max duration.
-    if !is_flag_in_extra(&["--max-duration-seconds"], extra_tokens) && opts.max_duration_seconds > 0
-    {
-        args.push("--max-duration-seconds".to_string());
-        args.push(opts.max_duration_seconds.to_string());
-    }
-    if opts.strict {
-        emit_flag_option(&mut args, extra_tokens, "--strict", None);
+    for spec in specs {
+        // Upstream: `val = config.get(f"{tool}_{name}", default)`.
+        let mut val = resolve_value(spec.name).unwrap_or_else(|| spec.default.clone());
+
+        // Upstream dropdown validation: warn and fall back to the default.
+        if spec.kind == OptionKind::Dropdown
+            && !spec.values.is_empty()
+            && !dropdown_value_is_allowed(&val, spec.values)
+        {
+            built.warnings.push(format!(
+                "Invalid value {} for {tool}_{} (expected one of {:?}). \
+                 Falling back to default {}.",
+                val.repr(),
+                spec.name,
+                spec.values,
+                spec.default.repr()
+            ));
+            val = spec.default.clone();
+        }
+
+        if emit_special_case(spec, &val, extra_tokens, &mut args) {
+            continue;
+        }
+        emit_general(spec, &val, extra_tokens, &mut args);
     }
 
     args.extend(extra_tokens.iter().cloned());
     built.args = args;
     built
+}
+
+/// Upstream dropdown membership: only an exact string match counts
+/// (mirrors `val not in allowed_values` for string-valued options).
+fn dropdown_value_is_allowed(val: &OptionValue, values: &[&str]) -> bool {
+    match val {
+        OptionValue::Str(s) => values.contains(&s.as_ref()),
+        _ => false,
+    }
+}
+
+/// Emit a tool-specific special case; returns `true` when handled (the
+/// general path is then skipped, mirroring the upstream `continue`s).
+fn emit_special_case(
+    spec: &OptionSpec,
+    val: &OptionValue,
+    extra_tokens: &[String],
+    args: &mut Vec<String>,
+) -> bool {
+    match spec.special {
+        None => false,
+        Some(SpecialCase::AlassSplitPenalty) => {
+            if !is_flag_in_extra(&["-p", "--split-penalty", "-l", "--no-split"], extra_tokens) {
+                if matches!(val, OptionValue::Int(-1)) {
+                    args.push("--no-split".to_string());
+                } else if *val != spec.default {
+                    let arg = spec
+                        .argument
+                        .expect("alass split_penalty declares --split-penalty");
+                    args.push(arg.to_string());
+                    args.push(val.to_string());
+                }
+            }
+            true
+        }
+        Some(SpecialCase::FfsubsyncAudioTrack) => {
+            if !is_flag_in_extra(
+                &[
+                    "--reference-stream",
+                    "--refstream",
+                    "--reference-track",
+                    "--reftrack",
+                ],
+                extra_tokens,
+            ) {
+                if let OptionValue::Int(track) = val {
+                    if *track >= 0 {
+                        args.push("--reference-stream".to_string());
+                        args.push(format!("a:{track}"));
+                    }
+                }
+            }
+            true
+        }
+        Some(SpecialCase::FfsubsyncMaxDuration) => {
+            if !is_flag_in_extra(&["--max-duration-seconds"], extra_tokens) {
+                if let OptionValue::Int(seconds) = val {
+                    if *seconds > 0 {
+                        args.push("--max-duration-seconds".to_string());
+                        args.push(seconds.to_string());
+                    }
+                }
+            }
+            true
+        }
+        Some(SpecialCase::FfsubsyncPgs) => {
+            if !is_flag_in_extra(&["--pgs-ref-stream", "--pgsstream"], extra_tokens)
+                && val.is_truthy()
+            {
+                if let Some(arg) = spec.argument {
+                    args.push(arg.to_string());
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Emit an option through the upstream general path: extras override, then
+/// non-default values emit their flag (bare for bool defaults, `flag value`
+/// otherwise).
+fn emit_general(
+    spec: &OptionSpec,
+    val: &OptionValue,
+    extra_tokens: &[String],
+    args: &mut Vec<String>,
+) {
+    // Upstream: `flags_to_check = [arg]` plus the `no_split_argument`.
+    let flags_to_check: Vec<&str> = spec
+        .argument
+        .into_iter()
+        .chain(spec.no_split_argument)
+        .collect();
+    if is_flag_in_extra(&flags_to_check, extra_tokens) {
+        return;
+    }
+    let Some(arg) = spec.argument else {
+        return;
+    };
+    if *val == spec.default {
+        return;
+    }
+    // Upstream: `split_penalty == -1` emits its `no_split_argument` when the
+    // option reaches the general path (dead for the current tools, kept for
+    // exact parity with future tool tables such as lapse).
+    if spec.name == "split_penalty" && matches!(val, OptionValue::Int(-1)) {
+        if let Some(no_split) = spec.no_split_argument {
+            args.push(no_split.to_string());
+        }
+        return;
+    }
+    if matches!(spec.default, OptionValue::Bool(_)) {
+        args.push(arg.to_string());
+    } else {
+        args.push(arg.to_string());
+        args.push(val.to_string());
+    }
+}
+
+/// Build the `alass` option arguments.
+#[must_use]
+pub fn build_alass_args(opts: &AlassOptions, extra_tokens: &[String]) -> BuiltArgs {
+    build_tool_args(
+        "alass",
+        ALASS_SPECS,
+        |name| opts.resolve(name),
+        extra_tokens,
+    )
+}
+
+/// Build the `ffsubsync` option arguments.
+#[must_use]
+pub fn build_ffsubsync_args(opts: &FfsubsyncOptions, extra_tokens: &[String]) -> BuiltArgs {
+    build_tool_args(
+        "ffsubsync",
+        FFSUBSYNC_SPECS,
+        |name| opts.resolve(name),
+        extra_tokens,
+    )
 }
 
 #[cfg(test)]
@@ -437,6 +753,47 @@ mod tests {
         assert!(!is_flag_in_extra(&["-p"], &extra));
         assert!(!is_flag_in_extra(&[], &extra));
         assert!(!is_flag_in_extra(&["--strict"], &[]));
+    }
+
+    #[test]
+    fn spec_tables_match_resolved_defaults() {
+        // Every spec default must equal the value the default options struct
+        // resolves (upstream `config.get(..., default)` with a fresh config).
+        let alass = AlassOptions::default();
+        for spec in ALASS_SPECS {
+            let resolved = alass
+                .resolve(spec.name)
+                .unwrap_or_else(|| spec.default.clone());
+            assert_eq!(resolved, spec.default, "alass spec {}", spec.name);
+        }
+        let ffsubsync = FfsubsyncOptions::default();
+        for spec in FFSUBSYNC_SPECS {
+            let resolved = ffsubsync
+                .resolve(spec.name)
+                .unwrap_or_else(|| spec.default.clone());
+            assert_eq!(resolved, spec.default, "ffsubsync spec {}", spec.name);
+        }
+    }
+
+    #[test]
+    fn alass_resolver_covers_every_option_except_gui_only() {
+        let alass = AlassOptions::default();
+        for spec in ALASS_SPECS {
+            let resolved = alass.resolve(spec.name);
+            if spec.name == "check_video_for_subtitles" {
+                assert!(resolved.is_none(), "GUI-only option must not resolve");
+            } else {
+                assert!(resolved.is_some(), "missing resolver for {}", spec.name);
+            }
+        }
+        let ffsubsync = FfsubsyncOptions::default();
+        for spec in FFSUBSYNC_SPECS {
+            assert!(
+                ffsubsync.resolve(spec.name).is_some(),
+                "missing resolver for {}",
+                spec.name
+            );
+        }
     }
 
     #[test]
@@ -512,6 +869,23 @@ mod tests {
         assert!(built.args.is_empty());
         assert_eq!(built.warnings.len(), 1);
         assert!(built.warnings[0].contains("alass_sub_fps_inc"));
+    }
+
+    #[test]
+    fn speed_optimization_extra_cannot_suppress_builtin() {
+        // Upstream quirk preserved: `_is_flag_in_extra` cleans extra tokens by
+        // splitting on `=`, so no extra token can equal the flag
+        // `--speed-optimization=0`; the built-in flag is always emitted and the
+        // extra passes through (duplicated), exactly like upstream.
+        let opts = AlassOptions {
+            disable_speed_optimization: true,
+            ..AlassOptions::default()
+        };
+        let built = build_alass_args(&opts, &["--speed-optimization=0".to_string()]);
+        assert_eq!(
+            built.args,
+            vec!["--speed-optimization=0", "--speed-optimization=0"]
+        );
     }
 
     #[test]
