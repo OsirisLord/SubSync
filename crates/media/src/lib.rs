@@ -7,7 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use subsync_platform::{find_on_path, silent_command};
+use std::sync::atomic::AtomicBool;
+use subsync_platform::{find_on_path, run_command_cancellable, silent_command};
 use thiserror::Error;
 
 /// Errors raised by media probing or extraction.
@@ -15,6 +16,8 @@ use thiserror::Error;
 pub enum MediaError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Platform error: {0}")]
+    Platform(#[from] subsync_platform::PlatformError),
     #[error("Required tool not found on PATH: {0}")]
     ToolMissing(String),
     #[error("Subprocess failed ({tool}): {message}")]
@@ -64,21 +67,37 @@ pub fn codec_to_extension(codec: &str) -> Option<&'static str> {
 
 /// Probe embedded subtitle streams and container duration using `ffprobe`.
 pub fn probe_subtitles(video_path: &Path) -> Result<ProbeResult, MediaError> {
+    let cancel = AtomicBool::new(false);
+    probe_subtitles_cancellable(video_path, &cancel)?.ok_or_else(|| MediaError::SubprocessFailed {
+        tool: "ffprobe".into(),
+        message: "probe cancelled".into(),
+    })
+}
+
+/// Cancellable probe of embedded subtitle streams and container duration.
+///
+/// Returns `Ok(None)` when cancelled while `ffprobe` is running.
+pub fn probe_subtitles_cancellable(
+    video_path: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<ProbeResult>, MediaError> {
     let ffprobe =
         find_on_path("ffprobe").ok_or_else(|| MediaError::ToolMissing("ffprobe".into()))?;
-    let output = silent_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=index,codec_name:stream_tags=language,title:stream_disposition=default,forced:format=duration",
-            "-select_streams",
-            "s",
-            "-of",
-            "json",
-        ])
-        .arg(video_path)
-        .output()?;
+    let mut cmd = silent_command(ffprobe);
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=index,codec_name:stream_tags=language,title:stream_disposition=default,forced:format=duration",
+        "-select_streams",
+        "s",
+        "-of",
+        "json",
+    ])
+    .arg(video_path);
+    let Some(output) = run_command_cancellable(&mut cmd, cancel)? else {
+        return Ok(None);
+    };
 
     if !output.status.success() {
         return Err(MediaError::SubprocessFailed {
@@ -87,7 +106,7 @@ pub fn probe_subtitles(video_path: &Path) -> Result<ProbeResult, MediaError> {
         });
     }
 
-    parse_ffprobe_json(&output.stdout)
+    parse_ffprobe_json(&output.stdout).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -147,7 +166,7 @@ pub fn parse_ffprobe_json(bytes: &[u8]) -> Result<ProbeResult, MediaError> {
             let disp = s.disposition.unwrap_or_default();
             EmbeddedSubtitleStream {
                 stream_index: s.index,
-                subtitle_order: order,
+                subtitle_order: order + 1,
                 codec_name: s.codec_name,
                 extension: ext,
                 language: tags.language,
@@ -164,28 +183,157 @@ pub fn parse_ffprobe_json(bytes: &[u8]) -> Result<ProbeResult, MediaError> {
     })
 }
 
-/// Extract a single embedded subtitle track to `output_path` using `ffmpeg`.
-pub fn extract_subtitle_track(
+/// Map `ffprobe` subtitle codec names to `ffmpeg -c:s` encoder names.
+#[must_use]
+pub fn codec_to_encoder(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "subrip" | "srt" | "mov_text" => "srt".into(),
+        "ass" => "ass".into(),
+        "ssa" => "ssa".into(),
+        "webvtt" => "webvtt".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Extract a single embedded subtitle stream (by container stream index) to
+/// `output_path` using `ffmpeg`, serializing with the codec's subtitle encoder.
+///
+/// Returns `Ok(None)` if cancelled while `ffmpeg` is running.
+pub fn extract_subtitle_stream(
     video_path: &Path,
-    subtitle_order: usize,
+    stream_index: usize,
+    codec_name: &str,
     output_path: &Path,
-) -> Result<PathBuf, MediaError> {
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>, MediaError> {
     let ffmpeg = find_on_path("ffmpeg").ok_or_else(|| MediaError::ToolMissing("ffmpeg".into()))?;
-    let map_arg = format!("0:s:{subtitle_order}");
-    let output = silent_command(ffmpeg)
-        .args(["-y", "-i"])
+    let map_arg = format!("0:{stream_index}");
+    let encoder = codec_to_encoder(codec_name);
+    let mut cmd = silent_command(ffmpeg);
+    cmd.args(["-y", "-v", "error", "-nostats", "-i"])
         .arg(video_path)
-        .args(["-map", &map_arg])
-        .arg(output_path)
-        .output()?;
+        .args(["-map", &map_arg, "-c:s", &encoder])
+        .arg(output_path);
+    let Some(output) = run_command_cancellable(&mut cmd, cancel)? else {
+        let _ = std::fs::remove_file(output_path);
+        return Ok(None);
+    };
 
     if !output.status.success() {
+        let _ = std::fs::remove_file(output_path);
         return Err(MediaError::SubprocessFailed {
             tool: "ffmpeg".into(),
             message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }
-    Ok(output_path.to_path_buf())
+    Ok(Some(output_path.to_path_buf()))
+}
+
+/// Accumulate one `ffprobe -show_packets` CSV row `(pts, duration, size)` into
+/// PGS cue intervals, handling both duration-bearing packets and Matroska
+/// Show/Clear packet pairs.
+pub fn accumulate_pgs_packet(
+    pts_str: &str,
+    dur_str: &str,
+    size_str: &str,
+    results: &mut Vec<(f64, f64)>,
+    current_start: &mut Option<f64>,
+) -> Option<f64> {
+    let pts = pts_str.trim().parse::<f64>().ok()?;
+    let size = size_str.trim().parse::<i64>().ok()?;
+    let dur = match dur_str.trim() {
+        "" | "N/A" => None,
+        other => other.parse::<f64>().ok(),
+    };
+    if let (Some(dur), true) = (dur, size > 50) {
+        results.push((pts, pts + dur));
+        *current_start = None;
+    } else if size > 50 {
+        if let Some(start) = *current_start {
+            if pts > start {
+                results.push((start, pts.min(start + 7.0)));
+            }
+        }
+        *current_start = Some(pts);
+    } else if let Some(start) = *current_start {
+        if pts > start {
+            results.push((start, pts));
+            *current_start = None;
+        }
+    }
+    Some(pts)
+}
+
+/// Parse `ffprobe` CSV output (`pts_time,duration_time,size`) into PGS cue
+/// intervals.
+#[must_use]
+pub fn parse_pgs_packets_csv(csv: &str) -> Vec<(f64, f64)> {
+    let mut results = Vec::new();
+    let mut current_start = None;
+    for line in csv.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(',').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let _ = accumulate_pgs_packet(
+            parts[0],
+            parts[1],
+            parts[2],
+            &mut results,
+            &mut current_start,
+        );
+    }
+    results
+}
+
+/// Extract PGS cue intervals from `stream_index` via `ffprobe -show_packets`.
+///
+/// Returns `Ok(None)` when cancelled while `ffprobe` is running.
+pub fn extract_pgs_cue_timings(
+    video_path: &Path,
+    stream_index: usize,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<(f64, f64)>>, MediaError> {
+    let ffprobe =
+        find_on_path("ffprobe").ok_or_else(|| MediaError::ToolMissing("ffprobe".into()))?;
+    let mut cmd = silent_command(ffprobe);
+    cmd.args(["-v", "error", "-show_packets", "-select_streams"])
+        .arg(stream_index.to_string())
+        .args([
+            "-show_entries",
+            "packet=pts_time,duration_time,size",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(video_path);
+    let Some(output) = run_command_cancellable(&mut cmd, cancel)? else {
+        return Ok(None);
+    };
+    if !output.status.success() {
+        return Err(MediaError::SubprocessFailed {
+            tool: "ffprobe".into(),
+            message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
+    }
+    let csv = String::from_utf8_lossy(&output.stdout);
+    Ok(Some(parse_pgs_packets_csv(&csv)))
+}
+
+/// Format seconds as an SRT timestamp (`HH:MM:SS,mmm`).
+#[must_use]
+pub fn format_srt_timestamp(seconds: f64) -> String {
+    let total_ms = (seconds.max(0.0) * 1000.0).round() as u64;
+    let hours = total_ms / 3_600_000;
+    let rem = total_ms % 3_600_000;
+    let minutes = rem / 60_000;
+    let rem = rem % 60_000;
+    let secs = rem / 1000;
+    let millis = rem % 1000;
+    format!("{hours:02}:{minutes:02}:{secs:02},{millis:03}")
 }
 
 /// Extract mono 16 kHz 16-bit signed LE PCM via `ffmpeg` (fallback for AC3/DTS/unsupported codecs).
@@ -230,8 +378,35 @@ mod tests {
         let probe = parse_ffprobe_json(json).expect("valid ffprobe json");
         assert_eq!(probe.streams.len(), 2);
         assert_eq!(probe.duration_sec, Some(3600.5));
+        assert_eq!(probe.streams[0].subtitle_order, 1);
+        assert_eq!(probe.streams[1].subtitle_order, 2);
         assert!(probe.streams[0].is_extractable());
         assert_eq!(probe.streams[0].extension.as_deref(), Some("srt"));
         assert!(!probe.streams[1].is_extractable());
+    }
+
+    #[test]
+    fn parses_pgs_packets_with_durations_and_show_clear_pairs() {
+        let csv = "\
+10.0,2.5,120
+20.0,N/A,100
+26.0,N/A,30
+30.0,N/A,90
+35.0,N/A,200
+36.0,N/A,10
+";
+        let cues = parse_pgs_packets_csv(csv);
+        assert_eq!(
+            cues,
+            vec![(10.0, 12.5), (20.0, 26.0), (30.0, 35.0), (35.0, 36.0)]
+        );
+    }
+
+    #[test]
+    fn formats_srt_timestamps_and_encoders() {
+        assert_eq!(format_srt_timestamp(3661.2349), "01:01:01,235");
+        assert_eq!(codec_to_encoder("subrip"), "srt");
+        assert_eq!(codec_to_encoder("ass"), "ass");
+        assert_eq!(codec_to_encoder("hdmv_pgs_subtitle"), "hdmv_pgs_subtitle");
     }
 }

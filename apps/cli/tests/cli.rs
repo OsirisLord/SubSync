@@ -174,6 +174,7 @@ fn batch_syncs_marks_processed_and_skips_on_second_run() {
     }
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("config.json");
+    std::fs::write(&cfg, r#"{"sync_tool":"alass"}"#).unwrap();
     let out_dir = dir.path().join("out");
     std::fs::create_dir_all(&out_dir).unwrap();
     let embedded_srt = dir.path().join("embedded.srt");

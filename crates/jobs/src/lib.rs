@@ -19,7 +19,9 @@ use subsync_platform::user_desktop_dir;
 use subsync_subtitle::convert::convert_to_srt;
 use subsync_subtitle::encoding::{decode_bytes, encode_text};
 use subsync_subtitle::shift::shift_subtitle_text;
-use subsync_synchronization::{classify_reference, prepare_sync_reference, run_sync};
+use subsync_synchronization::{
+    classify_reference, prepare_sync_reference, run_sync, ReferenceOptions,
+};
 use thiserror::Error;
 
 /// Errors raised by shared job helpers.
@@ -341,17 +343,24 @@ pub fn execute_sync(
         let _ = backup_existing(&out_path);
     }
 
-    let embedded_enabled = opts
-        .embedded_subtitles
-        .unwrap_or(cfg.auto_extract_embedded_subtitles);
     let ref_output_dir = out_path.parent().unwrap_or_else(|| Path::new("."));
-    let prepared = prepare_sync_reference(
-        reference,
-        subtitle,
-        ref_output_dir,
-        embedded_enabled,
-        cancel,
-    );
+    let configured_check = match engine_name.trim().to_ascii_lowercase().as_str() {
+        "alass" => cfg.alass_check_video_for_subtitles,
+        "autosubsync" => cfg.autosubsync_check_video_for_subtitles,
+        // ffsubsync has no embedded-subtitle check option upstream; lapse is
+        // excluded inside `should_extract_subtitles`.
+        _ => false,
+    };
+    let ref_options = ReferenceOptions {
+        tool: &engine_name,
+        tool_check: configured_check,
+        override_enabled: opts.embedded_subtitles,
+        keep_extracted: cfg.keep_extracted_subtitles,
+        sync_extracted_tracks_against_audio: cfg.sync_extracted_tracks_against_audio,
+        progress,
+    };
+    let prepared =
+        prepare_sync_reference(reference, subtitle, ref_output_dir, &ref_options, cancel);
     let req = SyncRequest {
         reference_kind: classify_reference(&prepared.effective_reference),
         reference_path: prepared.effective_reference.clone(),

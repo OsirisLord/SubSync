@@ -18,7 +18,9 @@ use subsync_engines::{
 
 pub mod reference;
 
-pub use reference::{prepare_sync_reference, PreparedReference};
+pub use reference::{
+    prepare_sync_reference, should_extract_subtitles, PreparedReference, ReferenceOptions,
+};
 
 /// Infer [`ReferenceKind`] from a file path extension.
 #[must_use]
@@ -32,7 +34,8 @@ pub fn classify_reference(path: &Path) -> ReferenceKind {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     match ext.as_str() {
-        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "opus" | "wma" => ReferenceKind::Audio,
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "oga" | "opus" | "wma" | "mka"
+        | "aiff" | "aif" | "ape" => ReferenceKind::Audio,
         _ => ReferenceKind::Video,
     }
 }

@@ -12,5 +12,8 @@ subsync-media.workspace = true
 subsync-subtitle.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

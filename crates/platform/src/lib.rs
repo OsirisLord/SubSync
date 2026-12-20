@@ -4,9 +4,12 @@
 
 //! Cross-platform OS utilities (atomic file writes, config directories, silent child processes).
 
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 use thiserror::Error;
 
 /// Platform helper errors.
@@ -38,6 +41,46 @@ pub fn default_config_dir() -> Result<PathBuf, PlatformError> {
     directories::ProjectDirs::from("io", "subsync", "SubSync")
         .map(|p| p.config_dir().to_path_buf())
         .ok_or(PlatformError::NoConfigDir)
+}
+
+/// Legacy upstream AutoSubSync config directories, checked when the new
+/// `SubSync` config directory does not yet contain a `config.json`.
+///
+/// Keeps existing AutoSubSync installations working on first launch after the
+/// rename without copying or duplicating the live config file.
+#[must_use]
+pub fn legacy_default_config_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            if !appdata.is_empty() {
+                dirs.push(PathBuf::from(appdata).join("AutoSubSync"));
+            }
+        }
+    }
+    if let Some(config) = directories::BaseDirs::new().map(|b| b.config_dir().to_path_buf()) {
+        let candidate = config.join("AutoSubSync");
+        if !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
+    }
+    dirs
+}
+
+/// Pick the active config directory: prefer `system` when it already has a
+/// config file, otherwise reuse the first legacy directory holding one.
+#[must_use]
+pub fn resolve_config_dir(system: PathBuf, legacy: &[PathBuf]) -> PathBuf {
+    if system.join("config.json").is_file() {
+        return system;
+    }
+    for dir in legacy {
+        if dir.join("config.json").is_file() {
+            return dir.clone();
+        }
+    }
+    system
 }
 
 /// Portable data-folder name created next to the executable.
@@ -83,6 +126,55 @@ pub fn silent_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Captured output from a [`run_command_cancellable`] child process.
+#[derive(Debug)]
+pub struct CancellableOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Run `cmd`, polling the cancellation flag while the child is active.
+///
+/// Returns `Ok(None)` after killing the child when `cancel` is set. Output is
+/// redirected to anonymous temp files so polling cannot deadlock on full pipes.
+pub fn run_command_cancellable(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+) -> Result<Option<CancellableOutput>, PlatformError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let mut out_file = tempfile::tempfile()?;
+    let mut err_file = tempfile::tempfile()?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(out_file.try_clone()?))
+        .stderr(Stdio::from(err_file.try_clone()?));
+    let mut child = cmd.spawn()?;
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    out_file.seek(SeekFrom::Start(0))?;
+    err_file.seek(SeekFrom::Start(0))?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    out_file.read_to_end(&mut stdout)?;
+    err_file.read_to_end(&mut stderr)?;
+    Ok(Some(CancellableOutput {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
 /// Resolve the current user's desktop directory, when the OS reports one.
 #[must_use]
 pub fn user_desktop_dir() -> Option<PathBuf> {
@@ -123,4 +215,44 @@ pub fn find_on_path(executable: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_config_dir_prefers_system_only_when_config_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = dir.path().join("SubSync");
+        let legacy = dir.path().join("AutoSubSync");
+
+        // Neither exists: use the new system path.
+        assert_eq!(
+            resolve_config_dir(system.clone(), std::slice::from_ref(&legacy)),
+            system
+        );
+
+        // Legacy has config: reuse legacy in place.
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("config.json"), b"{}").unwrap();
+        assert_eq!(
+            resolve_config_dir(system.clone(), std::slice::from_ref(&legacy)),
+            legacy
+        );
+
+        // New location has config: prefer it over legacy.
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("config.json"), b"{}").unwrap();
+        assert_eq!(
+            resolve_config_dir(system.clone(), std::slice::from_ref(&legacy)),
+            system
+        );
+    }
+
+    #[test]
+    fn legacy_portable_data_dir_name_is_recognized() {
+        assert_eq!(PORTABLE_DATA_DIR_NAME, "SubSync_data");
+        assert_eq!(LEGACY_PORTABLE_DATA_DIR_NAME, "AutoSubSync_data");
+    }
 }

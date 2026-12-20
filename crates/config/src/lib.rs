@@ -9,7 +9,10 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use subsync_core::{OutputEncoding, PartialFileHash, SaveMode};
-use subsync_platform::{atomic_write, default_config_dir, portable_data_dir, PlatformError};
+use subsync_platform::{
+    atomic_write, default_config_dir, legacy_default_config_dirs, portable_data_dir,
+    resolve_config_dir, PlatformError,
+};
 use thiserror::Error;
 
 /// Configuration and store errors.
@@ -30,6 +33,26 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// UI language/locale (legacy key; desktop UI currently renders English).
+    pub language: String,
+    /// Persist GUI setting changes immediately (legacy key).
+    #[serde(rename = "remember_changes")]
+    pub remember_changes: bool,
+    /// Legacy batch-mode toggle.
+    #[serde(rename = "batch_mode")]
+    pub batch_mode: bool,
+    /// Auto-rename bracketed files (legacy GUI option).
+    #[serde(rename = "auto_rename_bracket_paths")]
+    pub auto_rename_bracket_paths: bool,
+    /// Do not prompt before alass renames a subtitle (legacy GUI option).
+    #[serde(rename = "disable_alass_rename_prompt")]
+    pub disable_alass_rename_prompt: bool,
+    /// Last LAPSE version marker (legacy key).
+    #[serde(rename = "lapse_skip_version")]
+    pub lapse_skip_version: String,
+    /// Last directory used in file dialogs.
+    #[serde(rename = "last_used_dir")]
+    pub last_used_dir: Option<String>,
     /// Preferred sync engine name (`ffsubsync`, `alass`, `lapse`, `subsync`, or `auto`).
     #[serde(rename = "sync_tool")]
     pub sync_tool: String,
@@ -84,8 +107,9 @@ pub struct AppConfig {
     pub library_folders: Vec<String>,
     /// Portable data-folder mode preference.
     pub portable_mode: bool,
-    /// Use embedded subtitle streams as sync references when available.
-    #[serde(rename = "check_video_for_subtitles")]
+    /// Fallback preference for using embedded subtitle streams as sync
+    /// references when the selected tool supports it. Per-tool
+    /// `*_check_video_for_subtitles` keys take precedence.
     pub auto_extract_embedded_subtitles: bool,
     /// Skip previously processed reference media during batch runs.
     #[serde(rename = "skip_previously_processed_videos")]
@@ -101,11 +125,132 @@ pub struct AppConfig {
     pub custom_suffix: String,
     /// Per-engine additional CLI arguments.
     pub custom_engine_args: BTreeMap<String, String>,
+    /// Legacy ffsubsync option: disable framerate correction.
+    #[serde(rename = "ffsubsync_dont_fix_framerate")]
+    pub ffsubsync_dont_fix_framerate: bool,
+    /// Legacy ffsubsync option: use golden-section search.
+    #[serde(rename = "ffsubsync_use_golden_section")]
+    pub ffsubsync_use_golden_section: bool,
+    /// Legacy ffsubsync option: use embedded PGS subtitle timings as fallback.
+    #[serde(rename = "ffsubsync_use_pgs_subtitles")]
+    pub ffsubsync_use_pgs_subtitles: bool,
+    /// Legacy ffsubsync option: multi-segment sync.
+    #[serde(rename = "ffsubsync_multi_segment_sync")]
+    pub ffsubsync_multi_segment_sync: bool,
+    /// Legacy ffsubsync option: split penalty.
+    #[serde(rename = "ffsubsync_split_penalty")]
+    pub ffsubsync_split_penalty: i64,
+    /// Legacy ffsubsync option: VAD backend.
+    #[serde(rename = "ffsubsync_vad")]
+    pub ffsubsync_vad: String,
+    /// Legacy ffsubsync option: skip sync on low quality.
+    #[serde(rename = "ffsubsync_skip_sync_on_low_quality")]
+    pub ffsubsync_skip_sync_on_low_quality: bool,
+    /// Legacy ffsubsync option: quality max offset seconds.
+    #[serde(rename = "ffsubsync_quality_max_offset_seconds")]
+    pub ffsubsync_quality_max_offset_seconds: i64,
+    /// Legacy ffsubsync option: max offset seconds.
+    #[serde(rename = "ffsubsync_max_offset_seconds")]
+    pub ffsubsync_max_offset_seconds: i64,
+    /// Legacy ffsubsync option: segment count.
+    #[serde(rename = "ffsubsync_segment_count")]
+    pub ffsubsync_segment_count: i64,
+    /// Legacy ffsubsync option: skip intro/outro.
+    #[serde(rename = "ffsubsync_skip_intro_outro")]
+    pub ffsubsync_skip_intro_outro: bool,
+    /// Legacy ffsubsync option: audio track index (-1 = auto).
+    #[serde(rename = "ffsubsync_audio_track")]
+    pub ffsubsync_audio_track: i64,
+    /// Legacy ffsubsync option: max duration seconds (0 = unlimited).
+    #[serde(rename = "ffsubsync_max_duration_seconds")]
+    pub ffsubsync_max_duration_seconds: i64,
+    /// Legacy ffsubsync option: strict decoding.
+    #[serde(rename = "ffsubsync_strict")]
+    pub ffsubsync_strict: bool,
+    /// Legacy LAPSE option: check embedded subtitles.
+    #[serde(rename = "lapse_check_video_for_subtitles")]
+    pub lapse_check_video_for_subtitles: bool,
+    /// Legacy LAPSE option: use whisper.
+    #[serde(rename = "lapse_use_whisper")]
+    pub lapse_use_whisper: bool,
+    /// Legacy LAPSE option: disable cache.
+    #[serde(rename = "lapse_no_cache")]
+    pub lapse_no_cache: bool,
+    /// Legacy LAPSE option: split penalty.
+    #[serde(rename = "lapse_split_penalty")]
+    pub lapse_split_penalty: i64,
+    /// Legacy LAPSE option: mode.
+    #[serde(rename = "lapse_mode")]
+    pub lapse_mode: String,
+    /// Legacy LAPSE option: force.
+    #[serde(rename = "lapse_force")]
+    pub lapse_force: bool,
+    /// Legacy LAPSE option: strict.
+    #[serde(rename = "lapse_strict")]
+    pub lapse_strict: bool,
+    /// Legacy LAPSE option: snap.
+    #[serde(rename = "lapse_snap")]
+    pub lapse_snap: bool,
+    /// Legacy LAPSE option: no sidecar.
+    #[serde(rename = "lapse_no_sidecar")]
+    pub lapse_no_sidecar: bool,
+    /// Legacy LAPSE option: confidence.
+    #[serde(rename = "lapse_confidence")]
+    pub lapse_confidence: i64,
+    /// Legacy LAPSE option: audio track (-1 = auto).
+    #[serde(rename = "lapse_audio_track")]
+    pub lapse_audio_track: i64,
+    /// Legacy LAPSE option: subtitle track (-1 = auto).
+    #[serde(rename = "lapse_sub_track")]
+    pub lapse_sub_track: i64,
+    /// Legacy LAPSE option: minimum shift.
+    #[serde(rename = "lapse_min_shift")]
+    pub lapse_min_shift: i64,
+    /// Legacy alass option: check embedded subtitles.
+    #[serde(rename = "alass_check_video_for_subtitles")]
+    pub alass_check_video_for_subtitles: bool,
+    /// Legacy alass option: disable FPS guessing.
+    #[serde(rename = "alass_disable_fps_guessing")]
+    pub alass_disable_fps_guessing: bool,
+    /// Legacy alass option: disable speed optimization.
+    #[serde(rename = "alass_disable_speed_optimization")]
+    pub alass_disable_speed_optimization: bool,
+    /// Legacy alass option: split penalty.
+    #[serde(rename = "alass_split_penalty")]
+    pub alass_split_penalty: i64,
+    /// Legacy alass option: allow negative timestamps.
+    #[serde(rename = "alass_allow_negative_timestamps")]
+    pub alass_allow_negative_timestamps: bool,
+    /// Legacy alass option: interval.
+    #[serde(rename = "alass_interval")]
+    pub alass_interval: i64,
+    /// Legacy alass option: subtitle FPS increment.
+    #[serde(rename = "alass_sub_fps_inc")]
+    pub alass_sub_fps_inc: String,
+    /// Legacy AutoSubSync engine option: check embedded subtitles.
+    #[serde(rename = "autosubsync_check_video_for_subtitles")]
+    pub autosubsync_check_video_for_subtitles: bool,
+    /// Legacy AutoSubSync engine option: max shift seconds.
+    #[serde(rename = "autosubsync_max_shift_secs")]
+    pub autosubsync_max_shift_secs: i64,
+    /// Legacy AutoSubSync engine option: parallelism.
+    #[serde(rename = "autosubsync_parallelism")]
+    pub autosubsync_parallelism: i64,
+    /// Legacy AutoSubSync engine option: fixed skew (`auto` or seconds).
+    #[serde(rename = "autosubsync_fixed_skew")]
+    pub autosubsync_fixed_skew: String,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: "en_US".into(),
+            remember_changes: true,
+            batch_mode: false,
+            auto_rename_bracket_paths: false,
+            disable_alass_rename_prompt: false,
+            lapse_skip_version: String::new(),
+            last_used_dir: None,
             sync_tool: "ffsubsync".into(),
             save_mode: SaveMode::SameFolder,
             destination_folder: None,
@@ -132,17 +277,62 @@ impl Default for AppConfig {
             add_tool_prefix: false,
             custom_suffix: String::new(),
             custom_engine_args: BTreeMap::new(),
+            ffsubsync_dont_fix_framerate: false,
+            ffsubsync_use_golden_section: false,
+            ffsubsync_use_pgs_subtitles: true,
+            ffsubsync_multi_segment_sync: false,
+            ffsubsync_split_penalty: -1,
+            ffsubsync_vad: "default".into(),
+            ffsubsync_skip_sync_on_low_quality: false,
+            ffsubsync_quality_max_offset_seconds: 30,
+            ffsubsync_max_offset_seconds: 60,
+            ffsubsync_segment_count: 8,
+            ffsubsync_skip_intro_outro: false,
+            ffsubsync_audio_track: -1,
+            ffsubsync_max_duration_seconds: 0,
+            ffsubsync_strict: false,
+            lapse_check_video_for_subtitles: true,
+            lapse_use_whisper: false,
+            lapse_no_cache: false,
+            lapse_split_penalty: 6,
+            lapse_mode: "auto".into(),
+            lapse_force: false,
+            lapse_strict: false,
+            lapse_snap: false,
+            lapse_no_sidecar: false,
+            lapse_confidence: 8,
+            lapse_audio_track: -1,
+            lapse_sub_track: -1,
+            lapse_min_shift: 1,
+            alass_check_video_for_subtitles: true,
+            alass_disable_fps_guessing: false,
+            alass_disable_speed_optimization: false,
+            alass_split_penalty: 7,
+            alass_allow_negative_timestamps: false,
+            alass_interval: 1,
+            alass_sub_fps_inc: "30.0".into(),
+            autosubsync_check_video_for_subtitles: true,
+            autosubsync_max_shift_secs: 20,
+            autosubsync_parallelism: 3,
+            autosubsync_fixed_skew: "auto".into(),
         }
     }
 }
 
 impl AppConfig {
-    /// Resolve the active config directory (portable folder wins when present).
+    /// Resolve the active config directory.
+    ///
+    /// Portable folder wins when present (including the legacy `AutoSubSync_data`
+    /// folder). Otherwise the new `SubSync` system config directory is used unless
+    /// it has no `config.json` yet while a legacy `AutoSubSync` config directory
+    /// does, in which case the legacy file is reused in place.
     pub fn active_dir() -> Result<PathBuf, ConfigError> {
         if let Some(dir) = portable_data_dir() {
             return Ok(dir);
         }
-        Ok(default_config_dir()?)
+        let system = default_config_dir()?;
+        let legacy = legacy_default_config_dirs();
+        Ok(resolve_config_dir(system, &legacy))
     }
 
     /// Default config file path (`<active_dir>/config.json`).
@@ -356,6 +546,112 @@ mod tests {
         assert_eq!(parse_config_value("true"), Value::Bool(true));
         assert_eq!(parse_config_value("42"), Value::from(42));
         assert_eq!(parse_config_value("alass"), Value::String("alass".into()));
+    }
+
+    #[test]
+    fn default_config_exposes_all_legacy_keys() {
+        let raw = AppConfig::default_raw();
+        for key in [
+            "language",
+            "sync_tool",
+            "automatic_save_location",
+            "automatic_save_folder",
+            "manual_save_location",
+            "remember_changes",
+            "check_updates_startup",
+            "batch_mode",
+            "add_tool_prefix",
+            "custom_suffix",
+            "backup_subtitles_before_overwriting",
+            "keep_extracted_subtitles",
+            "sync_extracted_tracks_against_audio",
+            "keep_converted_subtitles",
+            "keep_converted_audio_files",
+            "output_subtitle_encoding",
+            "add_ms_prefix_to_filename",
+            "keep_log_records",
+            "always_on_top",
+            "theme",
+            "skip_previously_processed_videos",
+            "auto_rename_bracket_paths",
+            "disable_alass_rename_prompt",
+            "lapse_skip_version",
+            "last_used_dir",
+            "ffsubsync_dont_fix_framerate",
+            "ffsubsync_use_golden_section",
+            "ffsubsync_use_pgs_subtitles",
+            "ffsubsync_multi_segment_sync",
+            "ffsubsync_split_penalty",
+            "ffsubsync_vad",
+            "ffsubsync_skip_sync_on_low_quality",
+            "ffsubsync_quality_max_offset_seconds",
+            "ffsubsync_max_offset_seconds",
+            "ffsubsync_segment_count",
+            "ffsubsync_skip_intro_outro",
+            "ffsubsync_audio_track",
+            "ffsubsync_max_duration_seconds",
+            "ffsubsync_strict",
+            "lapse_check_video_for_subtitles",
+            "lapse_use_whisper",
+            "lapse_no_cache",
+            "lapse_split_penalty",
+            "lapse_mode",
+            "lapse_force",
+            "lapse_strict",
+            "lapse_snap",
+            "lapse_no_sidecar",
+            "lapse_confidence",
+            "lapse_audio_track",
+            "lapse_sub_track",
+            "lapse_min_shift",
+            "alass_check_video_for_subtitles",
+            "alass_disable_fps_guessing",
+            "alass_disable_speed_optimization",
+            "alass_split_penalty",
+            "alass_allow_negative_timestamps",
+            "alass_interval",
+            "alass_sub_fps_inc",
+            "autosubsync_check_video_for_subtitles",
+            "autosubsync_max_shift_secs",
+            "autosubsync_parallelism",
+            "autosubsync_fixed_skew",
+        ] {
+            assert!(raw.contains_key(key), "missing default key: {key}");
+        }
+        assert_eq!(raw["language"], "en_US");
+        assert_eq!(raw["remember_changes"], true);
+        assert_eq!(raw["output_subtitle_encoding"], "utf_8_sig");
+        assert_eq!(raw["ffsubsync_vad"], "default");
+        assert_eq!(raw["alass_split_penalty"], 7);
+        assert_eq!(raw["autosubsync_fixed_skew"], "auto");
+    }
+
+    #[test]
+    fn loads_legacy_config_with_extra_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let legacy = r#"{
+            "language": "en_US",
+            "sync_tool": "alass",
+            "automatic_save_location": "overwrite_input_subtitle",
+            "output_subtitle_encoding": "utf_8",
+            "auto_rename_bracket_paths": true,
+            "ffsubsync_use_pgs_subtitles": false,
+            "lapse_full_scan": false,
+            "last_used_dir": "C:/Videos"
+        }"#;
+        std::fs::write(&path, legacy).unwrap();
+        let cfg = AppConfig::load_from(&path).unwrap();
+        assert_eq!(cfg.language, "en_US");
+        assert_eq!(cfg.sync_tool, "alass");
+        assert_eq!(cfg.save_mode, SaveMode::OverwriteInput);
+        assert_eq!(cfg.output_encoding, OutputEncoding::Utf8);
+        assert!(cfg.auto_rename_bracket_paths);
+        assert!(!cfg.ffsubsync_use_pgs_subtitles);
+        assert_eq!(cfg.last_used_dir.as_deref(), Some("C:/Videos"));
+        // Unknown persisted keys stay visible through raw config reads.
+        let effective = effective_raw_config(&path).unwrap();
+        assert_eq!(effective["lapse_full_scan"], false);
     }
 
     #[test]
