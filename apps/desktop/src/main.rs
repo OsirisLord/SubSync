@@ -19,7 +19,7 @@ use subsync_config::AppConfig;
 use subsync_core::{EngineId, OutputEncoding, ProgressEvent, SyncStatus};
 use subsync_engines::SyncRequest;
 use subsync_synchronization::{classify_reference, spawn_sync};
-use ui::MainWindow;
+use ui::{MainWindow, StatusKind};
 
 fn default_output(subtitle: &Path) -> PathBuf {
     let parent = subtitle.parent().unwrap_or_else(|| Path::new("."));
@@ -168,6 +168,7 @@ fn main() -> Result<(), slint::PlatformError> {
             cancel_clone.store(false, Ordering::Relaxed);
             w.set_is_running(true);
             w.set_progress(0.05);
+            w.set_status_kind(StatusKind::Info);
             w.set_status_text("Starting synchronization...".into());
 
             let (tx, rx) = mpsc::channel();
@@ -182,17 +183,26 @@ fn main() -> Result<(), slint::PlatformError> {
                         match evt {
                             ProgressEvent::Percent { percent, stage } => {
                                 win.set_progress(f32::from(percent) / 100.0);
+                                win.set_status_kind(StatusKind::Info);
                                 win.set_status_text(stage.into());
                             }
                             ProgressEvent::ItemComplete { outcome, .. } => {
-                                let label = match outcome.status {
-                                    SyncStatus::Success => format!("Done: {}", outcome.message),
-                                    SyncStatus::NeedsReview => {
-                                        format!("Needs Review: {}", outcome.message)
+                                let (label, kind) = match outcome.status {
+                                    SyncStatus::Success => {
+                                        (format!("Done: {}", outcome.message), StatusKind::Ok)
                                     }
-                                    SyncStatus::Cancelled => "Cancelled.".into(),
-                                    SyncStatus::Failed => format!("Failed: {}", outcome.message),
+                                    SyncStatus::NeedsReview => (
+                                        format!("Needs Review: {}", outcome.message),
+                                        StatusKind::NeedsReview,
+                                    ),
+                                    SyncStatus::Cancelled => {
+                                        ("Cancelled.".into(), StatusKind::Info)
+                                    }
+                                    SyncStatus::Failed => {
+                                        (format!("Failed: {}", outcome.message), StatusKind::Failed)
+                                    }
                                 };
+                                win.set_status_kind(kind);
                                 win.set_status_text(label.into());
                             }
                             ProgressEvent::Finished { .. } => {

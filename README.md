@@ -73,6 +73,10 @@ Default config keys match the legacy defaults (`sync_tool = "ffsubsync"`,
 `apps/desktop` hosts the Slint GUI (default `femtovg` renderer with software fallback). See
 `apps/desktop/ui/main.slint` for the current UI and `BUILDING.md` for local build instructions.
 
+![SubSync desktop GUI (dark theme)](images/desktop-main.png)
+
+UI design conventions live in `docs/desktop/ui-design-principles.md`.
+
 ## Workspace
 
 ```text
