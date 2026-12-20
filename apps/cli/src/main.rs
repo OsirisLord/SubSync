@@ -323,8 +323,8 @@ fn json_value_to_plain(value: &Value) -> String {
 fn handle_sync(
     cli: &Cli,
     cfg: &AppConfig,
-    reference: PathBuf,
-    subtitle: PathBuf,
+    reference: &Path,
+    subtitle: &Path,
     output: Option<PathBuf>,
     engine: Option<EngineArg>,
     encoding: Option<String>,
@@ -362,8 +362,8 @@ fn handle_sync(
     let cancel = AtomicBool::new(false);
     let result = execute_sync(
         cfg,
-        &reference,
-        &subtitle,
+        reference,
+        subtitle,
         engine_override,
         &opts,
         &cancel,
@@ -398,7 +398,7 @@ fn handle_sync(
     } else {
         eprintln!("Sync failed: {}", outcome.message);
     }
-    Ok(if ok { 0 } else { 1 })
+    Ok(i32::from(!ok))
 }
 #[allow(clippy::too_many_arguments)]
 fn handle_batch(
@@ -408,14 +408,14 @@ fn handle_batch(
     folder: Option<PathBuf>,
     video_dir: Option<PathBuf>,
     subtitle_dir: Option<PathBuf>,
-    pair_args: Vec<PathBuf>,
+    pair_args: &[PathBuf],
     recursive: bool,
-    output_dir: Option<PathBuf>,
+    output_dir: Option<&Path>,
     engine: Option<EngineArg>,
-    encoding: Option<String>,
-    lang: Option<String>,
+    encoding: Option<&str>,
+    lang: Option<&str>,
     output_encoding: Option<OutputEncodingArg>,
-    suffix: Option<String>,
+    suffix: Option<&str>,
     prefix: bool,
     no_prefix: bool,
     embedded_subtitles: bool,
@@ -457,7 +457,7 @@ fn handle_batch(
         bail!("batch needs --folder, --video-dir+--subtitle-dir, or --pair");
     };
 
-    if let Some(dir) = &output_dir {
+    if let Some(dir) = output_dir {
         std::fs::create_dir_all(dir)?;
     }
 
@@ -564,13 +564,13 @@ fn handle_batch(
         }
 
         let opts = SyncJobOptions {
-            output_dir: output_dir.clone(),
-            suffix: suffix.clone(),
+            output_dir: output_dir.map(Path::to_path_buf),
+            suffix: suffix.map(str::to_string),
             add_tool_prefix,
             save_mode: save_mode.map(Into::into),
             destination_folder: destination_folder.clone(),
-            encoding_override: encoding.clone(),
-            language_hint: lang.clone(),
+            encoding_override: encoding.map(str::to_string),
+            language_hint: lang.map(str::to_string),
             output_encoding: output_encoding.map(Into::into),
             embedded_subtitles: embedded,
             ..Default::default()
@@ -711,7 +711,7 @@ fn handle_batch(
             eprintln!("warning: {review_count} result(s) need review (low-confidence match)");
         }
     }
-    Ok(if failed_count == 0 { 0 } else { 1 })
+    Ok(i32::from(failed_count != 0))
 }
 fn batch_json_line(
     ok: bool,
@@ -838,8 +838,8 @@ fn run(cli: &Cli) -> Result<i32> {
             handle_sync(
                 cli,
                 &cfg,
-                reference.clone(),
-                subtitle.clone(),
+                reference,
+                subtitle,
                 output.clone(),
                 *engine,
                 encoding.clone(),
@@ -968,14 +968,14 @@ fn run(cli: &Cli) -> Result<i32> {
                 folder.clone(),
                 video_dir.clone(),
                 subtitle_dir.clone(),
-                pair.clone(),
+                pair,
                 *recursive,
-                output_dir.clone(),
+                output_dir.as_deref(),
                 *engine,
-                encoding.clone(),
-                lang.clone(),
+                encoding.as_deref(),
+                lang.as_deref(),
                 *output_encoding,
-                suffix.clone(),
+                suffix.as_deref(),
                 *prefix,
                 *no_prefix,
                 *embedded_subtitles,

@@ -86,8 +86,7 @@ pub fn pick_unique_path(base_path: &Path) -> PathBuf {
     let ext = base_path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
+        .map_or_else(String::new, |e| format!(".{e}"));
     let mut counter = 2u32;
     loop {
         let candidate = parent.join(format!("{stem}_{counter}{ext}"));
@@ -142,8 +141,7 @@ pub fn compute_output_path(
         subtitle
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_default()
+            .map_or_else(String::new, |e| format!(".{e}"))
     };
 
     let ref_dir = reference
@@ -203,8 +201,7 @@ pub fn compute_output_path(
                 .or_else(|| cfg.destination_folder.clone());
             let dir = configured
                 .filter(|dir| !dir.is_empty() && Path::new(dir).is_dir())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| sub_dir.to_path_buf());
+                .map_or_else(|| sub_dir.to_path_buf(), PathBuf::from);
             // Legacy destination-folder mode ignores custom suffix.
             (dir, format!("{prefix}{sub_stem}{sub_ext}"), false)
         }
@@ -231,8 +228,7 @@ pub fn backup_existing(path: &Path) -> Result<Option<PathBuf>, JobError> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
+        .map_or_else(String::new, |e| format!(".{e}"));
     let mut candidate = parent.join(format!("backup_{stem}{ext}"));
     let mut counter = 2u32;
     while candidate.exists() {
@@ -298,8 +294,7 @@ pub fn subtitle_needs_conversion(path: &Path, engine: EngineId) -> bool {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
+        .map_or_else(String::new, str::to_ascii_lowercase);
     SUBTITLE_EXTENSIONS.contains(&ext.as_str())
         && !engine_supported_subtitle_exts(engine).contains(&ext.as_str())
 }
@@ -486,15 +481,16 @@ pub fn execute_sync(
         None => configured_engine(cfg)?,
     };
     let engine_for_gates = engine_id.unwrap_or(EngineId::Ffsubsync);
-    let engine_name = engine_id
-        .map(|e| e.as_str().to_string())
-        .unwrap_or_else(|| {
+    let engine_name = engine_id.map_or_else(
+        || {
             if cfg.sync_tool.is_empty() {
                 "ffsubsync".into()
             } else {
                 cfg.sync_tool.clone()
             }
-        });
+        },
+        |e| e.as_str().to_string(),
+    );
 
     // Conversion temp directory: next to an explicit output when given,
     // otherwise next to the input subtitle (upstream parity).
@@ -573,7 +569,7 @@ pub fn execute_sync(
             .map_err(|err| {
                 JobError::ConversionFailed(format!("{}: {err}", effective_reference.display()))
             })?;
-        effective_reference = converted.clone();
+        effective_reference.clone_from(&converted);
         converted_temp_files.push((converted, cfg.keep_converted_subtitles));
     }
 
@@ -708,8 +704,7 @@ pub fn manual_shift_output_path(
                 .or_else(|| cfg.manual_destination_folder.clone());
             let out_dir = configured
                 .filter(|d| !d.is_empty() && Path::new(d).is_dir())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| dir.to_path_buf());
+                .map_or_else(|| dir.to_path_buf(), PathBuf::from);
             out_dir.join(format!("{prefix}{file_name}"))
         }
         _ => dir.join(format!("{prefix}{file_name}")),

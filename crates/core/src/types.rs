@@ -138,7 +138,7 @@ impl std::str::FromStr for EngineId {
 /// Configurable output encoding mode (ADR-003).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OutputEncoding {
-    /// UTF-8 with BOM (legacy AutoSubSync v6.7 default).
+    /// UTF-8 with BOM (legacy `AutoSubSync` v6.7 default).
     #[default]
     #[serde(rename = "utf_8_sig", alias = "utf8_bom")]
     Utf8Bom,

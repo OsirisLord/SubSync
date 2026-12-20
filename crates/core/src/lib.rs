@@ -2,7 +2,7 @@
 // Copyright (c) 2026 SubSync Contributors
 // Provenance: original — workspace core module exports
 
-//! Core domain types, filename pairing, and content-based hashing for SubSync.
+//! Core domain types, filename pairing, and content-based hashing for `SubSync`.
 
 pub mod hash;
 pub mod pairing;

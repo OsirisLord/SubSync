@@ -7,6 +7,7 @@
 use crate::shift::{format_hms_ms, parse_hms_ms};
 use crate::SubtitleError;
 use regex::Regex;
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 use subsync_core::SubtitleFormat;
 
@@ -42,13 +43,16 @@ pub fn parse_cues(text: &str, format: SubtitleFormat) -> Result<Vec<SubtitleCue>
 pub fn render_srt(cues: &[SubtitleCue]) -> String {
     let mut out = String::new();
     for (idx, cue) in cues.iter().enumerate() {
-        out.push_str(&format!(
+        // Writing to a `String` cannot fail, so `expect` is justified here.
+        write!(
+            out,
             "{}\n{} --> {}\n{}\n\n",
             idx + 1,
             format_hms_ms(cue.start_ms, ','),
             format_hms_ms(cue.end_ms, ','),
             cue.text.trim()
-        ));
+        )
+        .expect("writing to a String is infallible");
     }
     out
 }
@@ -282,6 +286,10 @@ fn parse_stl_cues(text: &str) -> Vec<SubtitleCue> {
 
 fn parse_smi_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
     static SYNC_RE: OnceLock<Regex> = OnceLock::new();
+    static P_RE: OnceLock<Regex> = OnceLock::new();
+    static BR_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static WS_RE: OnceLock<Regex> = OnceLock::new();
     let sync_re = SYNC_RE.get_or_init(|| {
         Regex::new(r"(?is)<SYNC\s+Start=(\d+)(?:\s+[^>]*)?>").expect("valid smi sync regex")
     });
@@ -302,14 +310,10 @@ fn parse_smi_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
         ));
     }
 
-    static P_RE: OnceLock<Regex> = OnceLock::new();
     let p_re =
         P_RE.get_or_init(|| Regex::new(r"(?is)<P[^>]*>(.*?)(</P>|$)").expect("valid smi p regex"));
-    static BR_RE: OnceLock<Regex> = OnceLock::new();
     let br_re = BR_RE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").expect("valid br regex"));
-    static TAG_RE: OnceLock<Regex> = OnceLock::new();
     let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]*>").expect("valid tag regex"));
-    static WS_RE: OnceLock<Regex> = OnceLock::new();
     let ws_re = WS_RE.get_or_init(|| Regex::new(r"\s+").expect("valid ws regex"));
 
     let mut cues = Vec::new();
@@ -375,14 +379,12 @@ fn decode_html_entities(text: &str) -> String {
 }
 
 fn ttml_tick_rate(doc: &roxmltree::Document<'_>) -> f64 {
-    const TTML_PARAMETER_NS: &str = "http://www.w3.org/ns/ttml#parameter";
     doc.descendants()
         .flat_map(|node| node.attributes())
         .find(|attr| {
             let name = attr.name();
-            name == "tickRate"
-                || name.ends_with(":tickRate")
-                || (attr.namespace() == Some(TTML_PARAMETER_NS) && name == "tickRate")
+            // Any attribute named `tickRate` (plain or namespace-prefixed).
+            name == "tickRate" || name.ends_with(":tickRate")
         })
         .and_then(|attr| attr.value().trim().parse::<f64>().ok())
         .filter(|v| *v > 0.0)
@@ -474,12 +476,9 @@ fn parse_ttml_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
                 let tag = child.tag_name().name();
                 if tag == "br" {
                     body.push('\n');
-                } else if matches!(tag, "b" | "i" | "u") && child.is_element() {
-                    // Preserve simple TTML formatting tags in SRT output.
-                    if !child.children().any(|c| c.is_text() || c.is_element()) {
-                        continue;
-                    }
                 }
+                // Simple TTML formatting tags (b/i/u) are intentionally
+                // flattened: descendant text is already collected above.
             }
         }
         let cleaned = body.trim().to_string();

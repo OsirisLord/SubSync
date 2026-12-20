@@ -28,8 +28,7 @@ pub fn select_engines(
     override_engine: Option<EngineId>,
 ) -> SelectionPlan {
     let preferred_sequence: &[EngineId] = match ref_kind {
-        ReferenceKind::Subtitle => &[EngineId::Alass, EngineId::Ffsubsync],
-        ReferenceKind::Video => &[EngineId::Alass, EngineId::Ffsubsync],
+        ReferenceKind::Subtitle | ReferenceKind::Video => &[EngineId::Alass, EngineId::Ffsubsync],
         ReferenceKind::Audio => &[EngineId::Ffsubsync, EngineId::Alass],
     };
 

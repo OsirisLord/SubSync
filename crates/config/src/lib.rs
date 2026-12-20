@@ -29,7 +29,7 @@ pub enum ConfigError {
 }
 
 /// Persistent application settings.
-/// JSON keys follow the legacy AutoSubSync config names for compatibility.
+/// JSON keys follow the legacy `AutoSubSync` config names for compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -237,16 +237,16 @@ pub struct AppConfig {
     /// Legacy alass option: subtitle FPS increment.
     #[serde(rename = "alass_sub_fps_inc")]
     pub alass_sub_fps_inc: String,
-    /// Legacy AutoSubSync engine option: check embedded subtitles.
+    /// Legacy `AutoSubSync` engine option: check embedded subtitles.
     #[serde(rename = "autosubsync_check_video_for_subtitles")]
     pub autosubsync_check_video_for_subtitles: bool,
-    /// Legacy AutoSubSync engine option: max shift seconds.
+    /// Legacy `AutoSubSync` engine option: max shift seconds.
     #[serde(rename = "autosubsync_max_shift_secs")]
     pub autosubsync_max_shift_secs: i64,
-    /// Legacy AutoSubSync engine option: parallelism.
+    /// Legacy `AutoSubSync` engine option: parallelism.
     #[serde(rename = "autosubsync_parallelism")]
     pub autosubsync_parallelism: i64,
-    /// Legacy AutoSubSync engine option: fixed skew (`auto` or seconds).
+    /// Legacy `AutoSubSync` engine option: fixed skew (`auto` or seconds).
     #[serde(rename = "autosubsync_fixed_skew")]
     pub autosubsync_fixed_skew: String,
 }
@@ -487,6 +487,7 @@ impl DedupStore {
 
     /// Record a processed file fingerprint and append it to the store.
     pub fn insert(&mut self, hash: &PartialFileHash, filename: &str) -> Result<(), ConfigError> {
+        use std::io::Write;
         if !self.seen.insert(hash.sha256_hex.clone()) {
             return Ok(());
         }
@@ -502,7 +503,6 @@ impl DedupStore {
         };
         let mut line = serde_json::to_string(&entry)?;
         line.push('\n');
-        use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

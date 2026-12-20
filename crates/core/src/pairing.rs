@@ -53,7 +53,7 @@ pub fn effective_basename(file_path: &str) -> String {
         if chars.len() > tag_len {
             let sep = chars[chars.len() - (tag_len + 1)];
             let tag = &chars[chars.len() - tag_len..];
-            if matches!(sep, '_' | '.' | '-') && tag.iter().all(|c| c.is_ascii_alphabetic()) {
+            if matches!(sep, '_' | '.' | '-') && tag.iter().all(char::is_ascii_alphabetic) {
                 return chars[..chars.len() - (tag_len + 1)].iter().collect();
             }
         }

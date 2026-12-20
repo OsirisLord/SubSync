@@ -55,8 +55,30 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-pedantic = { level = "allow", priority = -1 }
+# Pedantic as the review baseline (rust-skills `lint-pedantic-selective`):
+# enabled wholesale, with the noisy lints that do not fit this codebase
+# disabled explicitly below.
+pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
+
+# Numeric casts are pervasive in DSP/time math (ms <-> f64 <-> usize);
+# each individual truncation is deliberate and range-checked by the caller.
+cast_lossless = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# `# Errors` sections would duplicate the crate-level error docs.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Config structs mirror legacy upstream options (many bools, prefixed names).
+struct_excessive_bools = "allow"
+fn_params_excessive_bools = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+# `assert!(v.is_empty())` reads better than `assert_eq!(v, [] as [T; 0])`.
+assert_is_empty = "allow"
 
 [profile.dev]
 debug = "line-tables-only"

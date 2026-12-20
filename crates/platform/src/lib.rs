@@ -36,17 +36,17 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Resolve the default OS config directory for SubSync.
+/// Resolve the default OS config directory for `SubSync`.
 pub fn default_config_dir() -> Result<PathBuf, PlatformError> {
     directories::ProjectDirs::from("io", "subsync", "SubSync")
         .map(|p| p.config_dir().to_path_buf())
         .ok_or(PlatformError::NoConfigDir)
 }
 
-/// Legacy upstream AutoSubSync config directories, checked when the new
+/// Legacy upstream `AutoSubSync` config directories, checked when the new
 /// `SubSync` config directory does not yet contain a `config.json`.
 ///
-/// Keeps existing AutoSubSync installations working on first launch after the
+/// Keeps existing `AutoSubSync` installations working on first launch after the
 /// rename without copying or duplicating the live config file.
 #[must_use]
 pub fn legacy_default_config_dirs() -> Vec<PathBuf> {

@@ -213,10 +213,10 @@ pub fn prepare_sync_reference(
     }
 
     emit_log(options, "Checking video for embedded subtitles...");
-    let probe = match probe_subtitles_cancellable(reference, cancel) {
-        Ok(Some(probe)) => probe,
-        Ok(None) => return unchanged,
-        Err(_) => return unchanged,
+    // Probe failures and empty results both degrade to "no embedded subs"
+    // (upstream parity: probing errors are never fatal).
+    let Ok(Some(probe)) = probe_subtitles_cancellable(reference, cancel) else {
+        return unchanged;
     };
     let compatible: Vec<&EmbeddedSubtitleStream> = probe
         .streams
@@ -271,7 +271,8 @@ pub fn prepare_sync_reference(
                 let _ = std::fs::remove_dir_all(&extracted_dir);
                 return unchanged;
             }
-            Err(_) => continue,
+            // Extraction failure: skip this candidate and keep scanning.
+            Err(_) => {}
         }
     }
 

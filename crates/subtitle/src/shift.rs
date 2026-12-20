@@ -2,7 +2,7 @@
 // Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync main/sync_manual.py (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
-//! Pure-Rust millisecond subtitle shifting across SRT, VTT (short & long), MicroDVD `.sub`, ASS/SSA,
+//! Pure-Rust millisecond subtitle shifting across SRT, VTT (short & long), `MicroDVD` `.sub`, ASS/SSA,
 //! TTML/DFXP/ITT, SBV, STL, and SMI.
 
 use crate::SubtitleError;
@@ -157,8 +157,8 @@ fn microdvd_header_fps(text: &str) -> Option<f64> {
 
 fn shift_microdvd(text: &str, offset_ms: i64) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^\{(\d+)\}\{(\d+)\}(.*)$").expect("valid sub regex"));
     static HEADER_RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^\{(\d+)\}\{(\d+)\}(.*)$").expect("valid sub regex"));
     let header_re = HEADER_RE.get_or_init(|| {
         Regex::new(r"^\{[01]\}\{[01]\}(\d+(?:\.\d+)?)\s*$").expect("valid microdvd header regex")
     });
