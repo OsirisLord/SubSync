@@ -130,8 +130,11 @@ enum Commands {
         #[arg(long)]
         suffix: Option<String>,
         /// Prefix the output filename with the tool name.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_prefix")]
         prefix: bool,
+        /// Do not prefix the output filename with the tool name.
+        #[arg(long, conflicts_with = "prefix")]
+        no_prefix: bool,
         /// Output save location mode (overrides config).
         #[arg(long, value_enum)]
         save_mode: Option<SaveModeArg>,
@@ -227,6 +230,12 @@ enum Commands {
         /// Skip reference media already recorded in the processed-items store.
         #[arg(long, conflicts_with = "no_skip_processed")]
         skip_processed: bool,
+        /// Output save location mode per pair (overrides config).
+        #[arg(long, value_enum)]
+        save_mode: Option<SaveModeArg>,
+        /// Destination folder when `--save-mode select_destination_folder` is used.
+        #[arg(long)]
+        save_folder: Option<PathBuf>,
         /// Process every pair regardless of processed-items history.
         #[arg(long, conflicts_with = "skip_processed")]
         no_skip_processed: bool,
@@ -322,7 +331,7 @@ fn handle_sync(
     lang: Option<String>,
     output_encoding: Option<OutputEncodingArg>,
     suffix: Option<String>,
-    prefix: bool,
+    prefix: Option<bool>,
     save_mode: Option<SaveModeArg>,
     save_folder: Option<PathBuf>,
     embedded_subtitles: bool,
@@ -340,7 +349,7 @@ fn handle_sync(
     let opts = SyncJobOptions {
         explicit_output: output,
         suffix,
-        add_tool_prefix: prefix.then_some(true),
+        add_tool_prefix: prefix,
         save_mode: save_mode.map(Into::into),
         destination_folder: save_folder.map(|p| p.to_string_lossy().into_owned()),
         encoding_override: encoding,
@@ -416,6 +425,8 @@ fn handle_batch(
     mark_processed: bool,
     no_mark_processed: bool,
     continue_on_error: bool,
+    save_mode: Option<SaveModeArg>,
+    save_folder: Option<PathBuf>,
 ) -> Result<i32> {
     let pairs: Vec<(String, String)> = if video_dir.is_some() || subtitle_dir.is_some() {
         let (Some(video_dir), Some(subtitle_dir)) = (video_dir, subtitle_dir) else {
@@ -487,6 +498,7 @@ fn handle_batch(
     } else {
         None
     };
+    let destination_folder = save_folder.map(|p| p.to_string_lossy().into_owned());
     let embedded = if embedded_subtitles {
         Some(true)
     } else if no_embedded_subtitles {
@@ -555,6 +567,8 @@ fn handle_batch(
             output_dir: output_dir.clone(),
             suffix: suffix.clone(),
             add_tool_prefix,
+            save_mode: save_mode.map(Into::into),
+            destination_folder: destination_folder.clone(),
             encoding_override: encoding.clone(),
             language_hint: lang.clone(),
             output_encoding: output_encoding.map(Into::into),
@@ -806,6 +820,7 @@ fn run(cli: &Cli) -> Result<i32> {
             output_encoding,
             suffix,
             prefix,
+            no_prefix,
             save_mode,
             save_folder,
             embedded_subtitles,
@@ -813,6 +828,13 @@ fn run(cli: &Cli) -> Result<i32> {
             arg,
         } => {
             let (_, cfg) = load_config(cli.config_file.as_deref())?;
+            let prefix = if *prefix {
+                Some(true)
+            } else if *no_prefix {
+                Some(false)
+            } else {
+                None
+            };
             handle_sync(
                 cli,
                 &cfg,
@@ -824,7 +846,7 @@ fn run(cli: &Cli) -> Result<i32> {
                 lang.clone(),
                 *output_encoding,
                 suffix.clone(),
-                *prefix,
+                prefix,
                 *save_mode,
                 save_folder.clone(),
                 *embedded_subtitles,
@@ -935,6 +957,8 @@ fn run(cli: &Cli) -> Result<i32> {
             mark_processed,
             no_mark_processed,
             continue_on_error,
+            save_mode,
+            save_folder,
         } => {
             let (config_path, cfg) = load_config(cli.config_file.as_deref())?;
             handle_batch(
@@ -961,6 +985,8 @@ fn run(cli: &Cli) -> Result<i32> {
                 *mark_processed,
                 *no_mark_processed,
                 *continue_on_error,
+                *save_mode,
+                save_folder.clone(),
             )
         }
         Commands::Config { operation } => handle_config(cli, operation.clone()),
