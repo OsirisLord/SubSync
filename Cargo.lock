@@ -4751,11 +4751,14 @@ name = "subsync-desktop"
 version = "0.1.0"
 dependencies = [
  "rfd",
+ "serde_json",
  "slint",
  "slint-build",
  "subsync-config",
  "subsync-core",
  "subsync-engines",
+ "subsync-jobs",
+ "subsync-platform",
  "subsync-synchronization",
 ]
 

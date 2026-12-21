@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 SubSync Contributors
-// Provenance: original — Slint desktop shell wiring UI events to pure-Rust synchronization crate
+// Provenance: original — Slint desktop shell wiring UI events to shared pure-Rust job crates
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // Generated bindings contain patterns that trip restriction lints; keep the allow scoped.
 mod ui {
@@ -10,28 +12,289 @@ mod ui {
     slint::include_modules!();
 }
 
-use slint::ComponentHandle;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use subsync_config::AppConfig;
-use subsync_core::{EngineId, OutputEncoding, ProgressEvent, SyncStatus};
-use subsync_engines::SyncRequest;
-use subsync_synchronization::{classify_reference, spawn_sync};
-use ui::{MainWindow, StatusKind};
+mod settings;
+mod updates;
 
-fn default_output(subtitle: &Path) -> PathBuf {
-    let parent = subtitle.parent().unwrap_or_else(|| Path::new("."));
-    let stem = subtitle
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("subtitle");
-    let ext = subtitle
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("srt");
-    parent.join(format!("{stem}_synced.{ext}"))
+use settings::SettingsForm;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use subsync_config::{AppConfig, DedupStore};
+use subsync_core::{
+    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, EngineId, PartialFileHash,
+    ProgressEvent, SyncStatus,
+};
+use subsync_jobs::{
+    convert_file, execute_sync, manual_shift_output_path, shift_file, JobError, SyncJobOptions,
+    TextJobOptions,
+};
+use ui::{BatchRow, MainWindow, StatusKind};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const REPO_URL: &str = "https://github.com/OsirisLord/SubSync";
+
+const REFERENCE_FILTERS: &[&str] = &[
+    "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "ogv",
+    "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "srt", "ass", "vtt", "sub", "ssa",
+    "ttml", "sbv",
+];
+const SUBTITLE_FILTERS: &[&str] = &[
+    "srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx",
+];
+
+/// UI-thread state shared by the Slint callbacks.
+struct UiState {
+    config: RefCell<AppConfig>,
+    config_path: Option<PathBuf>,
+}
+
+impl UiState {
+    fn save_if_enabled(&self) {
+        if let Some(path) = self.config_path.as_deref() {
+            if let Err(err) = self.config.borrow().save_to(path) {
+                eprintln!("warning: failed to save config: {err}");
+            }
+        }
+    }
+}
+
+fn dedup_store_path(config_path: Option<&Path>) -> PathBuf {
+    config_path
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("processed_items.ndjson")
+}
+
+fn read_form(win: &MainWindow) -> SettingsForm {
+    SettingsForm {
+        engine: win.get_engine_override().to_string(),
+        output_encoding: win.get_output_encoding().to_string(),
+        encoding_override: win.get_encoding_override().to_string(),
+        language_hint: win.get_language_hint().to_string(),
+        save_mode: win.get_save_mode().to_string(),
+        destination_folder: win.get_destination_folder().to_string(),
+        custom_suffix: win.get_custom_suffix().to_string(),
+        add_tool_prefix: win.get_add_tool_prefix(),
+        backup_before_overwrite: win.get_backup_before_overwrite(),
+        embedded_subtitles: win.get_embedded_subtitles(),
+        keep_extracted: win.get_keep_extracted(),
+        keep_converted_subtitles: win.get_keep_converted_subtitles(),
+        keep_converted_audio: win.get_keep_converted_audio(),
+        skip_processed: win.get_skip_processed(),
+        alass_arguments: win.get_alass_arguments().to_string(),
+        ffsubsync_arguments: win.get_ffsubsync_arguments().to_string(),
+        manual_save_mode: win.get_manual_save_mode().to_string(),
+        manual_destination_folder: win.get_manual_destination_folder().to_string(),
+        add_ms_prefix: win.get_add_ms_prefix(),
+        always_on_top: win.get_pin_on_top(),
+        dark_theme: win.get_dark_theme(),
+        remember_changes: win.get_remember_changes(),
+    }
+}
+
+fn load_form(win: &MainWindow, cfg: &AppConfig) {
+    let form = SettingsForm::from_config(cfg);
+    win.set_engine_override(form.engine.into());
+    win.set_output_encoding(form.output_encoding.into());
+    win.set_encoding_override(form.encoding_override.into());
+    win.set_language_hint(form.language_hint.into());
+    win.set_save_mode(form.save_mode.into());
+    win.set_destination_folder(form.destination_folder.into());
+    win.set_custom_suffix(form.custom_suffix.into());
+    win.set_add_tool_prefix(form.add_tool_prefix);
+    win.set_backup_before_overwrite(form.backup_before_overwrite);
+    win.set_embedded_subtitles(form.embedded_subtitles);
+    win.set_keep_extracted(form.keep_extracted);
+    win.set_keep_converted_subtitles(form.keep_converted_subtitles);
+    win.set_keep_converted_audio(form.keep_converted_audio);
+    win.set_skip_processed(form.skip_processed);
+    win.set_alass_arguments(form.alass_arguments.into());
+    win.set_ffsubsync_arguments(form.ffsubsync_arguments.into());
+    win.set_manual_save_mode(form.manual_save_mode.into());
+    win.set_manual_destination_folder(form.manual_destination_folder.into());
+    win.set_add_ms_prefix(form.add_ms_prefix);
+    win.set_pin_on_top(form.always_on_top);
+    win.set_dark_theme(form.dark_theme);
+    win.set_remember_changes(form.remember_changes);
+}
+
+fn apply_ui_settings(win: &MainWindow, state: &UiState, force_save: bool) {
+    let form = read_form(win);
+    let mut cfg = state.config.borrow_mut();
+    let old_remember = cfg.remember_changes;
+    form.apply_to_config(&mut cfg);
+    // `remember_changes` itself always persists when toggled (legacy parity).
+    let remember_toggled = cfg.remember_changes != old_remember;
+    if force_save || cfg.remember_changes || remember_toggled {
+        drop(cfg);
+        state.save_if_enabled();
+    }
+}
+
+fn set_status(win: &MainWindow, kind: StatusKind, text: &str) {
+    win.set_status_kind(kind);
+    win.set_status_text(text.into());
+}
+
+fn push_log(win: &MainWindow, line: &str) {
+    let mut text = win.get_log_text().to_string();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(line);
+    if text.len() > 60_000 {
+        let mut cut = text.len() - 40_000;
+        while cut < text.len() && !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        text.drain(..cut);
+    }
+    win.set_log_text(text.into());
+}
+
+fn on_ui(weak: &slint::Weak<MainWindow>, action: impl FnOnce(&MainWindow) + Send + 'static) {
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak.upgrade() {
+            action(&win);
+        }
+    });
+}
+
+fn engine_override_from_label(label: &str) -> Option<EngineId> {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "alass" => Some(EngineId::Alass),
+        "ffsubsync" => Some(EngineId::Ffsubsync),
+        _ => None,
+    }
+}
+
+fn outcome_kind(status: SyncStatus) -> StatusKind {
+    match status {
+        SyncStatus::Success => StatusKind::Ok,
+        SyncStatus::NeedsReview => StatusKind::NeedsReview,
+        SyncStatus::Failed => StatusKind::Failed,
+        SyncStatus::Cancelled => StatusKind::Cancelled,
+    }
+}
+
+fn outcome_status_text(status: SyncStatus, message: &str) -> String {
+    match status {
+        SyncStatus::Success => format!("Done: {message}"),
+        SyncStatus::NeedsReview => format!("Needs Review: {message}"),
+        SyncStatus::Failed => format!("Failed: {message}"),
+        SyncStatus::Cancelled => "Cancelled.".to_string(),
+    }
+}
+
+fn apply_single_progress(win: &MainWindow, event: ProgressEvent) {
+    match event {
+        ProgressEvent::Started { label } => push_log(win, &format!("Started: {label}")),
+        ProgressEvent::Percent { percent, stage } => {
+            win.set_progress(f32::from(percent) / 100.0);
+            win.set_status_kind(StatusKind::Info);
+            win.set_status_text(stage.into());
+        }
+        ProgressEvent::Log { line } => push_log(win, &line),
+        ProgressEvent::ItemComplete { outcome, .. } => push_log(win, &outcome.message),
+        ProgressEvent::Finished {
+            total,
+            succeeded,
+            needs_review,
+            failed,
+        } => push_log(
+            win,
+            &format!(
+                "Finished {total} item(s): {succeeded} ok, {needs_review} needs review, {failed} failed"
+            ),
+        ),
+    }
+}
+
+fn update_batch_row(
+    weak: &slint::Weak<MainWindow>,
+    index: usize,
+    status: &str,
+    detail: &str,
+    kind: i32,
+) {
+    let status = status.to_string();
+    let detail = detail.to_string();
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(win) = weak.upgrade() else { return };
+        let model = win.get_batch_rows();
+        if let Some(mut row) = model.row_data(index) {
+            row.status = status.into();
+            row.detail = detail.into();
+            row.kind = kind;
+            model.set_row_data(index, row);
+        }
+    });
+}
+
+fn display_name(path: &str) -> SharedString {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+        .into()
+}
+
+fn dialog_start_dir(state: &UiState) -> Option<PathBuf> {
+    let cfg = state.config.borrow();
+    cfg.last_used_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+}
+
+fn remember_last_dir(state: &UiState, file: &Path) {
+    let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return;
+    };
+    let remember = {
+        let mut cfg = state.config.borrow_mut();
+        cfg.last_used_dir = Some(parent.to_string_lossy().into_owned());
+        cfg.remember_changes
+    };
+    if remember {
+        state.save_if_enabled();
+    }
+}
+
+fn mark_reference(
+    store: &mut DedupStore,
+    fingerprint: Option<&PartialFileHash>,
+    reference_str: &str,
+    reference: &Path,
+    weak: &slint::Weak<MainWindow>,
+) {
+    let Some(hash) = fingerprint else { return };
+    if let Err(err) = store.insert(hash, reference_str) {
+        let line = format!(
+            "warning: could not mark {} as processed: {err}",
+            reference.display()
+        );
+        on_ui(weak, move |win| push_log(win, &line));
+    }
+}
+
+#[cfg(windows)]
+fn open_url(url: &str) {
+    let _ = subsync_platform::silent_command("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}
+
+#[cfg(not(windows))]
+fn open_url(url: &str) {
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -42,180 +305,873 @@ fn main() -> Result<(), slint::PlatformError> {
         .unwrap_or_default();
 
     let ui = MainWindow::new()?;
-    ui.set_dark_theme(initial_config.dark_theme);
-    ui.set_utf8_bom(initial_config.output_encoding == OutputEncoding::Utf8Bom);
-    ui.set_engine_override(match initial_config.sync_tool.as_str() {
-        "alass" => "alass".into(),
-        "ffsubsync" => "ffsubsync".into(),
-        _ => "Auto".into(),
+    ui.set_version_text(VERSION.into());
+    ui.set_repo_url(REPO_URL.into());
+    load_form(&ui, &initial_config);
+    let initial_processed =
+        DedupStore::open(dedup_store_path(config_path.as_deref())).map_or(0, |store| store.len());
+    ui.set_processed_count(initial_processed.to_string().into());
+
+    let state = Rc::new(UiState {
+        config: RefCell::new(initial_config.clone()),
+        config_path,
     });
-    if let Some(enc) = &initial_config.encoding_override {
-        ui.set_encoding_override(enc.as_str().into());
-    }
-
-    let app_config = Arc::new(Mutex::new(initial_config));
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let batch_pairs: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
 
+    // ---- File / folder pickers ----
     {
-        let ui_handle = ui.as_weak();
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
         ui.on_pick_reference(move || {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter(
-                    "Media or subtitle",
-                    &[
-                        "mkv", "mp4", "avi", "mov", "webm", "mp3", "wav", "flac", "srt", "ass",
-                        "vtt",
-                    ],
-                )
-                .pick_file()
-            {
-                if let Some(w) = ui_handle.upgrade() {
-                    w.set_reference_path(path.display().to_string().into());
-                }
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog =
+                rfd::FileDialog::new().add_filter("Media or subtitle", REFERENCE_FILTERS);
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                win.set_reference_path(path.display().to_string().into());
+                remember_last_dir(&state, &path);
             }
         });
     }
-
     {
-        let ui_handle = ui.as_weak();
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
         ui.on_pick_subtitle(move || {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter(
-                    "Subtitles",
-                    &["srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv"],
-                )
-                .pick_file()
-            {
-                if let Some(w) = ui_handle.upgrade() {
-                    w.set_subtitle_path(path.display().to_string().into());
-                }
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", SUBTITLE_FILTERS);
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                win.set_subtitle_path(path.display().to_string().into());
+                remember_last_dir(&state, &path);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_shift_subtitle(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", SUBTITLE_FILTERS);
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                win.set_shift_subtitle_path(path.display().to_string().into());
+                remember_last_dir(&state, &path);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_convert_subtitle(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", SUBTITLE_FILTERS);
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                win.set_convert_subtitle_path(path.display().to_string().into());
+                remember_last_dir(&state, &path);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_batch_folder(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(dir) = dialog.pick_folder() {
+                win.set_batch_folder(dir.display().to_string().into());
+                remember_last_dir(&state, &dir);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_batch_video_dir(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(dir) = dialog.pick_folder() {
+                win.set_batch_video_dir(dir.display().to_string().into());
+                remember_last_dir(&state, &dir);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_batch_subtitle_dir(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(dir) = dialog.pick_folder() {
+                win.set_batch_subtitle_dir(dir.display().to_string().into());
+                remember_last_dir(&state, &dir);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_batch_output_dir(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(dir) = dialog.pick_folder() {
+                win.set_batch_output_dir(dir.display().to_string().into());
+                remember_last_dir(&state, &dir);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_destination_folder(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                win.set_destination_folder(dir.display().to_string().into());
+                apply_ui_settings(&win, &state, false);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_manual_destination_folder(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                win.set_manual_destination_folder(dir.display().to_string().into());
+                apply_ui_settings(&win, &state, false);
             }
         });
     }
 
+    // ---- Settings / theme / about ----
     {
-        let ui_handle = ui.as_weak();
-        let app_config = Arc::clone(&app_config);
-        let config_path = config_path.clone();
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_settings_changed(move || {
+            if let Some(win) = weak.upgrade() {
+                apply_ui_settings(&win, &state, false);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
         ui.on_toggle_theme(move || {
-            if let Some(w) = ui_handle.upgrade() {
-                let dark = !w.get_dark_theme();
-                w.set_dark_theme(dark);
-                if let Ok(mut cfg) = app_config.lock() {
-                    cfg.dark_theme = dark;
-                    if let Some(path) = &config_path {
-                        let _ = cfg.save_to(path);
-                    }
-                }
+            if let Some(win) = weak.upgrade() {
+                let dark = !win.get_dark_theme();
+                win.set_dark_theme(dark);
+                apply_ui_settings(&win, &state, false);
             }
         });
     }
-
+    ui.on_open_releases(move || {
+        open_url(updates::RELEASES_PAGE_URL);
+    });
     {
-        let cancel_clone = Arc::clone(&cancel_flag);
-        ui.on_cancel_sync(move || {
-            cancel_clone.store(true, Ordering::Relaxed);
-        });
-    }
-
-    {
-        let ui_handle = ui.as_weak();
-        let cancel_clone = Arc::clone(&cancel_flag);
-        let app_config = Arc::clone(&app_config);
-        let config_path = config_path.clone();
-        ui.on_start_sync(move || {
-            let Some(w) = ui_handle.upgrade() else {
-                return;
-            };
-            let ref_path = PathBuf::from(w.get_reference_path().as_str());
-            let sub_path = PathBuf::from(w.get_subtitle_path().as_str());
-            let out_path = default_output(&sub_path);
-            let override_engine = match w.get_engine_override().as_str() {
-                "alass" => Some(EngineId::Alass),
-                "ffsubsync" => Some(EngineId::Ffsubsync),
-                _ => None,
-            };
-            let enc = w.get_encoding_override().trim().to_string();
-            let output_encoding = if w.get_utf8_bom() {
-                OutputEncoding::Utf8Bom
-            } else {
-                OutputEncoding::Utf8
-            };
-            if let Ok(mut cfg) = app_config.lock() {
-                cfg.dark_theme = w.get_dark_theme();
-                cfg.output_encoding = output_encoding.clone();
-                cfg.sync_tool = w.get_engine_override().to_string();
-                cfg.encoding_override = if enc.is_empty() {
-                    None
-                } else {
-                    Some(enc.clone())
+        let weak = ui.as_weak();
+        ui.on_check_updates(move || {
+            let Some(win) = weak.upgrade() else { return };
+            win.set_update_status("Checking for updates...".into());
+            let weak = weak.clone();
+            let current = VERSION.to_string();
+            thread::spawn(move || {
+                let message = match updates::fetch_latest_tag() {
+                    Ok(tag) if updates::is_newer(&tag, &current) => format!(
+                        "Update available: {tag}. Downloads are manual (notify-only); use Open releases page."
+                    ),
+                    Ok(_) => format!("You are up to date ({current})."),
+                    Err(err) => format!("Could not check for updates: {err}"),
                 };
-                if let Some(path) = &config_path {
-                    let _ = cfg.save_to(path);
-                }
-            }
-            let req = SyncRequest {
-                reference_kind: classify_reference(&ref_path),
-                reference_path: ref_path,
-                subtitle_path: sub_path,
-                output_path: out_path,
-                encoding_override: if enc.is_empty() { None } else { Some(enc) },
-                language_hint: None,
-                output_encoding,
-                custom_args: Vec::new(),
-            };
-
-            cancel_clone.store(false, Ordering::Relaxed);
-            w.set_is_running(true);
-            w.set_progress(0.05);
-            w.set_status_kind(StatusKind::Info);
-            w.set_status_text("Starting synchronization...".into());
-
-            let (tx, rx) = mpsc::channel();
-            let _handle = spawn_sync(req, override_engine, Arc::clone(&cancel_clone), tx);
-
-            let weak_for_thread = ui_handle.clone();
-            std::thread::spawn(move || {
-                while let Ok(evt) = rx.recv() {
-                    let weak = weak_for_thread.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        let Some(win) = weak.upgrade() else { return };
-                        match evt {
-                            ProgressEvent::Percent { percent, stage } => {
-                                win.set_progress(f32::from(percent) / 100.0);
-                                win.set_status_kind(StatusKind::Info);
-                                win.set_status_text(stage.into());
-                            }
-                            ProgressEvent::ItemComplete { outcome, .. } => {
-                                let (label, kind) = match outcome.status {
-                                    SyncStatus::Success => {
-                                        (format!("Done: {}", outcome.message), StatusKind::Ok)
-                                    }
-                                    SyncStatus::NeedsReview => (
-                                        format!("Needs Review: {}", outcome.message),
-                                        StatusKind::NeedsReview,
-                                    ),
-                                    SyncStatus::Cancelled => {
-                                        ("Cancelled.".into(), StatusKind::Info)
-                                    }
-                                    SyncStatus::Failed => {
-                                        (format!("Failed: {}", outcome.message), StatusKind::Failed)
-                                    }
-                                };
-                                win.set_status_kind(kind);
-                                win.set_status_text(label.into());
-                            }
-                            ProgressEvent::Finished { .. } => {
-                                win.set_is_running(false);
-                                win.set_progress(1.0);
-                            }
-                            _ => {}
-                        }
-                    });
-                }
+                on_ui(&weak, move |win| win.set_update_status(message.into()));
             });
         });
     }
 
+    // ---- Cancel ----
+    {
+        let cancel = Arc::clone(&cancel_flag);
+        ui.on_cancel_job(move || {
+            cancel.store(true, Ordering::Relaxed);
+        });
+    }
+
+    // ---- Single automatic sync ----
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel_flag = Arc::clone(&cancel_flag);
+        ui.on_start_sync(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let reference = PathBuf::from(win.get_reference_path().trim());
+            let subtitle = PathBuf::from(win.get_subtitle_path().trim());
+            if reference.as_os_str().is_empty() || subtitle.as_os_str().is_empty() {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: Choose both a reference and a subtitle.",
+                );
+                return;
+            }
+            apply_ui_settings(&win, &state, false);
+            let cfg = state.config.borrow().clone();
+            let engine_override = engine_override_from_label(&win.get_engine_override());
+
+            cancel_flag.store(false, Ordering::Relaxed);
+            win.set_is_running(true);
+            win.set_progress(0.05);
+            set_status(&win, StatusKind::Info, "Preparing synchronization...");
+            push_log(&win, &format!("Reference: {}", reference.display()));
+            push_log(&win, &format!("Subtitle: {}", subtitle.display()));
+
+            let cancel_worker = Arc::clone(&cancel_flag);
+            let weak_events = weak.clone();
+            let weak_final = weak.clone();
+            thread::spawn(move || {
+                let (tx, rx) = mpsc::channel();
+                let relay = thread::spawn(move || {
+                    while let Ok(event) = rx.recv() {
+                        on_ui(&weak_events, move |win| apply_single_progress(win, event));
+                    }
+                });
+                let opts = SyncJobOptions::default();
+                let result = execute_sync(
+                    &cfg,
+                    &reference,
+                    &subtitle,
+                    engine_override,
+                    &opts,
+                    &cancel_worker,
+                    Some(&tx),
+                );
+                drop(tx);
+                let _ = relay.join();
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match result {
+                        Ok(job) => {
+                            let ok = job.ok();
+                            let outcome = job.outcome;
+                            let text = outcome_status_text(outcome.status, &outcome.message);
+                            set_status(win, outcome_kind(outcome.status), &text);
+                            if ok {
+                                win.set_progress(1.0);
+                                win.set_last_output(job.output_path.display().to_string().into());
+                            }
+                            push_log(win, &text);
+                        }
+                        Err(err) => {
+                            if matches!(err, JobError::Cancelled) {
+                                win.set_status_kind(StatusKind::Cancelled);
+                                win.set_status_text("Cancelled.".into());
+                                push_log(win, "Cancelled.");
+                            } else {
+                                let text = format!("Failed: {err}");
+                                set_status(win, StatusKind::Failed, &text);
+                                push_log(win, &text);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- Manual shift ----
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel_flag = Arc::clone(&cancel_flag);
+        ui.on_start_shift(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let subtitle = PathBuf::from(win.get_shift_subtitle_path().trim());
+            if subtitle.as_os_str().is_empty() {
+                set_status(&win, StatusKind::Failed, "Failed: Choose a subtitle to shift.");
+                return;
+            }
+            let offset_text = win.get_shift_offset().trim().to_string();
+            let Ok(offset_ms) = offset_text.parse::<i64>() else {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: Shift must be a whole number of milliseconds (for example -1500 or 250).",
+                );
+                return;
+            };
+            apply_ui_settings(&win, &state, false);
+            let cfg = state.config.borrow().clone();
+            let output = manual_shift_output_path(
+                &cfg,
+                &subtitle,
+                offset_ms,
+                cfg.add_ms_prefix,
+                None,
+                None,
+            );
+
+            cancel_flag.store(false, Ordering::Relaxed);
+            win.set_is_running(true);
+            win.set_progress(0.5);
+            set_status(
+                &win,
+                StatusKind::Info,
+                &format!("Shifting {offset_ms:+} ms..."),
+            );
+
+            let weak_final = weak.clone();
+            thread::spawn(move || {
+                let opts = TextJobOptions::default();
+                let result = shift_file(&cfg, &subtitle, offset_ms, &output, &opts);
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match result {
+                        Ok(res) => {
+                            win.set_progress(1.0);
+                            let text = format!(
+                                "Done: Shifted {offset_ms:+} ms -> {}",
+                                res.output_path.display()
+                            );
+                            set_status(win, StatusKind::Ok, &text);
+                            win.set_last_output(
+                                res.output_path.display().to_string().into(),
+                            );
+                            push_log(win, &text);
+                        }
+                        Err(err) => {
+                            let text = format!("Failed: {err}");
+                            set_status(win, StatusKind::Failed, &text);
+                            push_log(win, &text);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- Convert to SRT ----
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel_flag = Arc::clone(&cancel_flag);
+        ui.on_start_convert(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let subtitle = PathBuf::from(win.get_convert_subtitle_path().trim());
+            if subtitle.as_os_str().is_empty() {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: Choose a subtitle to convert.",
+                );
+                return;
+            }
+            apply_ui_settings(&win, &state, false);
+            let cfg = state.config.borrow().clone();
+            let parent = subtitle.parent().unwrap_or_else(|| Path::new("."));
+            let stem = subtitle
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("subtitle");
+            let output = parent.join(format!("{stem}.srt"));
+
+            cancel_flag.store(false, Ordering::Relaxed);
+            win.set_is_running(true);
+            win.set_progress(0.5);
+            set_status(&win, StatusKind::Info, "Converting to SRT...");
+
+            let weak_final = weak.clone();
+            thread::spawn(move || {
+                let opts = TextJobOptions::default();
+                let result = convert_file(&cfg, &subtitle, &output, &opts);
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match result {
+                        Ok(res) => {
+                            win.set_progress(1.0);
+                            let text = format!("Done: Converted -> {}", res.output_path.display());
+                            set_status(win, StatusKind::Ok, &text);
+                            win.set_last_output(res.output_path.display().to_string().into());
+                            push_log(win, &text);
+                        }
+                        Err(err) => {
+                            let text = format!("Failed: {err}");
+                            set_status(win, StatusKind::Failed, &text);
+                            push_log(win, &text);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- Batch: load pairs ----
+    {
+        let weak = ui.as_weak();
+        let batch_pairs = Rc::clone(&batch_pairs);
+        ui.on_batch_load(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let folder = win.get_batch_folder().trim().to_string();
+            let video_dir = win.get_batch_video_dir().trim().to_string();
+            let subtitle_dir = win.get_batch_subtitle_dir().trim().to_string();
+            let recursive = win.get_batch_recursive();
+            let result = if !folder.is_empty() {
+                pair_folder(Path::new(&folder), recursive).map_err(|err| err.to_string())
+            } else if !video_dir.is_empty() && !subtitle_dir.is_empty() {
+                pair_folders(Path::new(&video_dir), Path::new(&subtitle_dir), recursive)
+                    .map_err(|err| err.to_string())
+            } else {
+                Err("Choose a folder or both a video folder and a subtitle folder.".to_string())
+            };
+            match result {
+                Ok(pairs) => {
+                    let rows: Vec<BatchRow> = pairs
+                        .iter()
+                        .map(|(reference, subtitle)| BatchRow {
+                            reference: display_name(reference),
+                            subtitle: display_name(subtitle),
+                            status: "Pending".into(),
+                            detail: SharedString::new(),
+                            kind: 0,
+                        })
+                        .collect();
+                    let summary = if pairs.is_empty() {
+                        "No matching video and subtitle pairs found.".to_string()
+                    } else {
+                        format!("{} pair(s) loaded.", pairs.len())
+                    };
+                    win.set_batch_rows(ModelRc::new(VecModel::from(rows)));
+                    win.set_batch_summary(summary.into());
+                    *batch_pairs.borrow_mut() = pairs;
+                    set_status(
+                        &win,
+                        StatusKind::Info,
+                        "Pairs loaded. Choose Start batch to synchronize them.",
+                    );
+                }
+                Err(err) => {
+                    batch_pairs.borrow_mut().clear();
+                    win.set_batch_rows(ModelRc::new(VecModel::from(Vec::<BatchRow>::new())));
+                    win.set_batch_summary("No pairs loaded.".into());
+                    set_status(&win, StatusKind::Failed, &format!("Failed: {err}"));
+                }
+            }
+        });
+    }
+
+    // ---- Batch: start ----
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel_flag = Arc::clone(&cancel_flag);
+        let batch_pairs = Rc::clone(&batch_pairs);
+        ui.on_batch_start(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let pairs = batch_pairs.borrow().clone();
+            if pairs.is_empty() {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: Load pairs before starting a batch.",
+                );
+                return;
+            }
+            apply_ui_settings(&win, &state, false);
+            let cfg = state.config.borrow().clone();
+            let config_path = state.config_path.clone();
+            let engine_override = engine_override_from_label(&win.get_engine_override());
+            let output_dir = {
+                let raw = win.get_batch_output_dir().trim().to_string();
+                if raw.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(raw))
+                }
+            };
+            let total = pairs.len();
+
+            cancel_flag.store(false, Ordering::Relaxed);
+            win.set_is_running(true);
+            win.set_progress(0.0);
+            set_status(
+                &win,
+                StatusKind::Info,
+                &format!("Running batch ({total} pair(s))..."),
+            );
+            push_log(&win, &format!("Starting batch: {total} pair(s)"));
+
+            let cancel_worker = Arc::clone(&cancel_flag);
+            let weak_final = weak.clone();
+            thread::spawn(move || {
+                let (tx, rx) = mpsc::channel();
+                let current_index = Arc::new(AtomicUsize::new(0));
+                let relay_index = Arc::clone(&current_index);
+                let weak_events = weak_final.clone();
+                let relay = thread::spawn(move || {
+                    while let Ok(event) = rx.recv() {
+                        match event {
+                            ProgressEvent::Log { line } => {
+                                on_ui(&weak_events, move |win| push_log(win, &line));
+                            }
+                            ProgressEvent::Percent { percent, stage } => {
+                                let index = relay_index.load(Ordering::Relaxed);
+                                on_ui(&weak_events, move |win| {
+                                    let overall = (index as f32
+                                        + f32::from(percent) / 100.0)
+                                        / total as f32;
+                                    win.set_progress(overall.clamp(0.0, 1.0));
+                                    win.set_status_kind(StatusKind::Info);
+                                    win.set_status_text(stage.into());
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                let store_path = dedup_store_path(config_path.as_deref());
+                let mut store = match DedupStore::open(store_path) {
+                    Ok(store) => store,
+                    Err(err) => {
+                        drop(tx);
+                        let _ = relay.join();
+                        let text = format!("Failed: could not open processed history: {err}");
+                        on_ui(&weak_final, move |win| {
+                            win.set_is_running(false);
+                            set_status(win, StatusKind::Failed, &text);
+                            push_log(win, &text);
+                        });
+                        return;
+                    }
+                };
+
+                let skip = cfg.skip_processed_duplicates;
+                let mark = skip;
+                let mut ok_count = 0usize;
+                let mut failed_count = 0usize;
+                let mut skipped_count = 0usize;
+                let mut review_count = 0usize;
+                let mut cancelled = false;
+
+                for (idx, (reference_str, subtitle_str)) in pairs.iter().enumerate() {
+                    if cancel_worker.load(Ordering::Relaxed) {
+                        cancelled = true;
+                        break;
+                    }
+                    current_index.store(idx, Ordering::Relaxed);
+                    update_batch_row(&weak_final, idx, "Running", "", 1);
+
+                    let reference = PathBuf::from(reference_str);
+                    let subtitle = PathBuf::from(subtitle_str);
+                    let reference_is_media = !is_subtitle_file(reference_str);
+                    let mut fingerprint: Option<PartialFileHash> = None;
+                    if (skip || mark) && reference_is_media {
+                        match compute_partial_hash(&reference) {
+                            Ok(hash) => fingerprint = Some(hash),
+                            Err(err) => {
+                                let line = format!(
+                                    "warning: could not hash {}: {err}",
+                                    reference.display()
+                                );
+                                on_ui(&weak_final, move |win| push_log(win, &line));
+                            }
+                        }
+                    }
+
+                    if skip && reference_is_media {
+                        if let Some(hash) = fingerprint.as_ref() {
+                            if store.contains(hash) {
+                                skipped_count += 1;
+                                update_batch_row(
+                                    &weak_final,
+                                    idx,
+                                    "Skipped",
+                                    "Already processed",
+                                    5,
+                                );
+                                let line = format!(
+                                    "Skipped (already processed): {}",
+                                    reference.display()
+                                );
+                                on_ui(&weak_final, move |win| push_log(win, &line));
+                                let summary = format!(
+                                    "{} / {total} processed — {ok_count} done, {review_count} needs review, {failed_count} failed, {skipped_count} skipped",
+                                    idx + 1
+                                );
+                                on_ui(&weak_final, move |win| {
+                                    win.set_batch_summary(summary.into());
+                                });
+                                continue;
+                            }
+                        }
+                    }
+
+                    let opts = SyncJobOptions {
+                        output_dir: output_dir.clone(),
+                        ..Default::default()
+                    };
+                    let result = execute_sync(
+                        &cfg,
+                        &reference,
+                        &subtitle,
+                        engine_override,
+                        &opts,
+                        &cancel_worker,
+                        Some(&tx),
+                    );
+                    let mut stop_batch = false;
+                    match result {
+                        Ok(job) => {
+                            let outcome = &job.outcome;
+                            match outcome.status {
+                                SyncStatus::Success => {
+                                    ok_count += 1;
+                                    if mark && reference_is_media {
+                                        mark_reference(
+                                            &mut store,
+                                            fingerprint.as_ref(),
+                                            reference_str,
+                                            &reference,
+                                            &weak_final,
+                                        );
+                                    }
+                                    update_batch_row(
+                                        &weak_final,
+                                        idx,
+                                        "Done",
+                                        &outcome.message,
+                                        2,
+                                    );
+                                    let line = format!(
+                                        "[{}/{total}] synced -> {}",
+                                        idx + 1,
+                                        outcome.output_path.as_deref().unwrap_or("<none>")
+                                    );
+                                    on_ui(&weak_final, move |win| push_log(win, &line));
+                                }
+                                SyncStatus::NeedsReview => {
+                                    ok_count += 1;
+                                    review_count += 1;
+                                    if mark && reference_is_media {
+                                        mark_reference(
+                                            &mut store,
+                                            fingerprint.as_ref(),
+                                            reference_str,
+                                            &reference,
+                                            &weak_final,
+                                        );
+                                    }
+                                    update_batch_row(
+                                        &weak_final,
+                                        idx,
+                                        "Needs Review",
+                                        &outcome.message,
+                                        3,
+                                    );
+                                    let line = format!(
+                                        "[{}/{total}] needs review -> {}",
+                                        idx + 1,
+                                        outcome.output_path.as_deref().unwrap_or("<none>")
+                                    );
+                                    on_ui(&weak_final, move |win| push_log(win, &line));
+                                }
+                                SyncStatus::Cancelled => {
+                                    cancelled = true;
+                                    update_batch_row(
+                                        &weak_final,
+                                        idx,
+                                        "Cancelled",
+                                        &outcome.message,
+                                        5,
+                                    );
+                                    stop_batch = true;
+                                }
+                                SyncStatus::Failed => {
+                                    failed_count += 1;
+                                    update_batch_row(
+                                        &weak_final,
+                                        idx,
+                                        "Failed",
+                                        &outcome.message,
+                                        4,
+                                    );
+                                    let line = format!(
+                                        "[{}/{total}] failed: {}",
+                                        idx + 1,
+                                        outcome.message
+                                    );
+                                    on_ui(&weak_final, move |win| push_log(win, &line));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if matches!(err, JobError::Cancelled) {
+                                cancelled = true;
+                                update_batch_row(&weak_final, idx, "Cancelled", "", 5);
+                                stop_batch = true;
+                            } else {
+                                failed_count += 1;
+                                let detail = err.to_string();
+                                update_batch_row(&weak_final, idx, "Failed", &detail, 4);
+                                let line =
+                                    format!("[{}/{total}] failed: {detail}", idx + 1);
+                                on_ui(&weak_final, move |win| push_log(win, &line));
+                            }
+                        }
+                    }
+                    if stop_batch {
+                        break;
+                    }
+                    let summary = format!(
+                        "{} / {total} processed — {ok_count} done, {review_count} needs review, {failed_count} failed, {skipped_count} skipped",
+                        idx + 1
+                    );
+                    on_ui(&weak_final, move |win| {
+                        win.set_batch_summary(summary.into());
+                    });
+                }
+
+                drop(tx);
+                let _ = relay.join();
+                let store_len = store.len();
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    win.set_processed_count(store_len.to_string().into());
+                    if cancelled {
+                        set_status(win, StatusKind::Cancelled, "Cancelled.");
+                        push_log(win, "Cancelled.");
+                        win.set_batch_summary(
+                            format!(
+                                "Cancelled — {ok_count} done, {review_count} needs review, {failed_count} failed, {skipped_count} skipped"
+                            )
+                            .into(),
+                        );
+                    } else {
+                        win.set_progress(1.0);
+                        let kind = if failed_count > 0 {
+                            StatusKind::Failed
+                        } else if review_count > 0 {
+                            StatusKind::NeedsReview
+                        } else {
+                            StatusKind::Ok
+                        };
+                        let prefix = match kind {
+                            StatusKind::Failed => "Failed:",
+                            StatusKind::NeedsReview => "Needs Review:",
+                            _ => "Done:",
+                        };
+                        let text = format!(
+                            "{prefix} Batch complete — {ok_count} done, {review_count} needs review, {failed_count} failed, {skipped_count} skipped"
+                        );
+                        set_status(win, kind, &text);
+                        push_log(win, &text);
+                        win.set_batch_summary(
+                            format!(
+                                "{ok_count} / {total} processed — {review_count} needs review, {failed_count} failed, {skipped_count} skipped"
+                            )
+                            .into(),
+                        );
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- Batch: clear processed history ----
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_clear_processed(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let answer = rfd::MessageDialog::new()
+                .set_title("Clear processed history")
+                .set_description(
+                    "Remove all recorded processed videos? Batch mode will treat them as new again.",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            if !matches!(answer, rfd::MessageDialogResult::Yes) {
+                return;
+            }
+            let path = dedup_store_path(state.config_path.as_deref());
+            let result = DedupStore::open(path).and_then(|mut store| store.clear().map(|_| ()));
+            match result {
+                Ok(()) => {
+                    win.set_processed_count("0".into());
+                    set_status(&win, StatusKind::Ok, "Done: Cleared processed history.");
+                    push_log(&win, "Cleared processed history.");
+                }
+                Err(err) => {
+                    let text = format!("Failed: could not clear processed history: {err}");
+                    set_status(&win, StatusKind::Failed, &text);
+                    push_log(&win, &text);
+                }
+            }
+        });
+    }
+
+    // Startup update notification (notify-only, ADR-004).
+    if initial_config.check_updates_startup {
+        let weak = ui.as_weak();
+        let current = VERSION.to_string();
+        thread::spawn(move || {
+            if let Ok(tag) = updates::fetch_latest_tag() {
+                if updates::is_newer(&tag, &current) {
+                    let status_line = format!(
+                        "Update available: {tag} (notify-only; open About to view the releases page)."
+                    );
+                    on_ui(&weak, move |win| {
+                        let update_line = format!(
+                            "Update available: {tag}. Downloads are manual (notify-only); use Open releases page."
+                        );
+                        win.set_update_status(update_line.into());
+                        if !win.get_is_running() {
+                            win.set_status_kind(StatusKind::Info);
+                            win.set_status_text(status_line.into());
+                            push_log(win, &format!("Update available: {tag}"));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    let _ = &cancel_flag;
     ui.run()
 }

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use subsync_core::{OutputEncoding, PartialFileHash, SaveMode};
 use subsync_platform::{
@@ -453,11 +453,11 @@ pub fn parse_config_value(raw: &str) -> Value {
 /// Lightweight pure-Rust NDJSON deduplication index replacing C-compiled SQLite `bundled`.
 #[derive(Debug, Default)]
 pub struct DedupStore {
-    seen: HashSet<String>,
+    entries: HashMap<String, DedupEntry>,
     path: PathBuf,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct DedupEntry {
     file_size: u64,
     sha256_hex: String,
@@ -467,28 +467,51 @@ struct DedupEntry {
 impl DedupStore {
     /// Load an existing NDJSON dedup index from `path` (or start empty).
     pub fn open(path: PathBuf) -> Result<Self, ConfigError> {
-        let mut seen = HashSet::new();
+        let mut entries = HashMap::new();
         if path.exists() {
             let content = std::fs::read_to_string(&path)?;
             for line in content.lines() {
                 if let Ok(entry) = serde_json::from_str::<DedupEntry>(line) {
-                    seen.insert(entry.sha256_hex);
+                    entries.insert(entry.sha256_hex.clone(), entry);
                 }
             }
         }
-        Ok(Self { seen, path })
+        Ok(Self { entries, path })
+    }
+
+    /// Path of the backing NDJSON file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Number of recorded processed items.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the store has no recorded items.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Check whether a file fingerprint has already been processed.
     #[must_use]
     pub fn contains(&self, hash: &PartialFileHash) -> bool {
-        self.seen.contains(&hash.sha256_hex)
+        self.entries.contains_key(&hash.sha256_hex)
     }
 
     /// Record a processed file fingerprint and append it to the store.
     pub fn insert(&mut self, hash: &PartialFileHash, filename: &str) -> Result<(), ConfigError> {
         use std::io::Write;
-        if !self.seen.insert(hash.sha256_hex.clone()) {
+        let entry = DedupEntry {
+            file_size: hash.file_size,
+            sha256_hex: hash.sha256_hex.clone(),
+            filename: filename.to_string(),
+        };
+        if self.entries.contains_key(&hash.sha256_hex) {
             return Ok(());
         }
         if let Some(parent) = self.path.parent() {
@@ -496,11 +519,6 @@ impl DedupStore {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let entry = DedupEntry {
-            file_size: hash.file_size,
-            sha256_hex: hash.sha256_hex.clone(),
-            filename: filename.to_string(),
-        };
         let mut line = serde_json::to_string(&entry)?;
         line.push('\n');
         let mut file = std::fs::OpenOptions::new()
@@ -508,6 +526,40 @@ impl DedupStore {
             .append(true)
             .open(&self.path)?;
         file.write_all(line.as_bytes())?;
+        self.entries.insert(hash.sha256_hex.clone(), entry);
+        Ok(())
+    }
+
+    /// Remove one fingerprint from the store and rewrite the backing file.
+    /// Returns `true` when an entry was actually removed.
+    pub fn remove(&mut self, hash: &PartialFileHash) -> Result<bool, ConfigError> {
+        if self.entries.remove(&hash.sha256_hex).is_none() {
+            return Ok(false);
+        }
+        self.rewrite()?;
+        Ok(true)
+    }
+
+    /// Clear all recorded fingerprints, rewriting the backing file. Returns the
+    /// number of removed entries.
+    pub fn clear(&mut self) -> Result<usize, ConfigError> {
+        let removed = self.entries.len();
+        self.entries.clear();
+        self.rewrite()?;
+        Ok(removed)
+    }
+
+    fn rewrite(&self) -> Result<(), ConfigError> {
+        let mut out = String::new();
+        let mut keys: Vec<&String> = self.entries.keys().collect();
+        keys.sort();
+        for key in keys {
+            if let Some(entry) = self.entries.get(key) {
+                out.push_str(&serde_json::to_string(entry)?);
+                out.push('\n');
+            }
+        }
+        atomic_write(&self.path, out.as_bytes())?;
         Ok(())
     }
 }
@@ -719,8 +771,38 @@ mod tests {
             assert!(!store.contains(&hash));
             store.insert(&hash, "movie.mkv").unwrap();
             assert!(store.contains(&hash));
+            assert_eq!(store.len(), 1);
         }
         let reloaded = DedupStore::open(path).unwrap();
         assert!(reloaded.contains(&hash));
+        assert_eq!(reloaded.len(), 1);
+    }
+
+    #[test]
+    fn dedup_store_remove_and_clear_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("processed.ndjson");
+        let first = PartialFileHash {
+            file_size: 1,
+            sha256_hex: "first".into(),
+        };
+        let second = PartialFileHash {
+            file_size: 2,
+            sha256_hex: "second".into(),
+        };
+        {
+            let mut store = DedupStore::open(path.clone()).unwrap();
+            store.insert(&first, "a.mkv").unwrap();
+            store.insert(&second, "b.mkv").unwrap();
+            assert!(store.remove(&first).unwrap());
+            assert!(!store.remove(&first).unwrap());
+            assert!(!store.contains(&first));
+            assert!(store.contains(&second));
+            assert_eq!(store.clear().unwrap(), 1);
+            assert!(store.is_empty());
+        }
+        let reloaded = DedupStore::open(path).unwrap();
+        assert!(reloaded.is_empty());
+        assert!(!reloaded.contains(&second));
     }
 }
