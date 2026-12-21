@@ -15,7 +15,7 @@ use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use subsync_core::{EngineId, SubtitleFormat, SyncOutcome, SyncStatus};
+use subsync_core::{EngineId, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus};
 use subsync_media::extract_audio_pcm_16k;
 use subsync_subtitle::convert::parse_cues;
 use subsync_subtitle::encoding::{decode_bytes, encode_text};
@@ -265,7 +265,8 @@ fn search_best_offset_and_ratio_limited(
     best
 }
 
-/// Pure-Rust Stage 2 synchronization engine (uses `ffmpeg` fallback for audio extraction).
+/// Pure-Rust Stage 2 synchronization engine (uses `ffmpeg` for audio references and
+/// correlates cue grids directly for subtitle references).
 #[derive(Debug, Default)]
 pub struct NativeFfsubsyncEngine;
 
@@ -282,7 +283,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
         EngineCapabilities {
             supports_video_ref: true,
             supports_audio_ref: true,
-            supports_subtitle_ref: false,
+            supports_subtitle_ref: true,
             supports_framerate_search: true,
         }
     }
@@ -323,13 +324,38 @@ impl SyncEngine for NativeFfsubsyncEngine {
         let spans: Vec<(i64, i64)> = cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
 
         let native_args = NativeFfsubsyncArgs::parse(&req.custom_args)?;
-        let pcm = extract_audio_pcm_16k(&req.reference_path)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(EngineError::Cancelled);
-        }
-        let vad = compute_energy_vad(&pcm);
+        let subtitle_reference = req.reference_kind == ReferenceKind::Subtitle;
+        let reference_signal = if subtitle_reference {
+            // Subtitle-to-subtitle sync: rasterize both cue lists onto the same
+            // 10 ms grid and cross-correlate directly (no audio extraction needed).
+            let ref_format = SubtitleFormat::from_path(&req.reference_path).ok_or_else(|| {
+                subsync_subtitle::SubtitleError::UnsupportedFormat(
+                    req.reference_path.display().to_string(),
+                )
+            })?;
+            let ref_raw = std::fs::read(&req.reference_path)?;
+            let (ref_text, _) = decode_bytes(&ref_raw, None, None)?;
+            let ref_cues = parse_cues(&ref_text, ref_format)?;
+            let ref_spans: Vec<(i64, i64)> =
+                ref_cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
+            let max_end = ref_spans
+                .iter()
+                .chain(spans.iter())
+                .map(|&(_, end)| end.max(0))
+                .max()
+                .unwrap_or(0)
+                .max(BIN_MS as i64);
+            let total_bins = (max_end as usize / BIN_MS) + 1;
+            rasterize_cues(&ref_spans, total_bins, BIN_MS)
+        } else {
+            let pcm = extract_audio_pcm_16k(&req.reference_path)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(EngineError::Cancelled);
+            }
+            compute_energy_vad(&pcm)
+        };
         let best = search_best_offset_and_ratio_limited(
-            &vad,
+            &reference_signal,
             &spans,
             BIN_MS,
             native_args.allow_framerate_search,
@@ -367,7 +393,11 @@ impl SyncEngine for NativeFfsubsyncEngine {
             offset_ms: Some(best.offset_ms),
             elapsed_ms: started.elapsed().as_millis() as u64,
             fallback_used: false,
-            reason: "rustfft cross-correlation over energy VAD".into(),
+            reason: if subtitle_reference {
+                "rustfft cross-correlation over reference subtitle cues".into()
+            } else {
+                "rustfft cross-correlation over energy VAD".into()
+            },
         })
     }
 }
@@ -375,6 +405,43 @@ impl SyncEngine for NativeFfsubsyncEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use subsync_core::OutputEncoding;
+
+    #[test]
+    fn synchronizes_against_subtitle_reference_without_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let reference_path = dir.path().join("reference.srt");
+        let subtitle_path = dir.path().join("subtitle.srt");
+        let output_path = dir.path().join("out.srt");
+        std::fs::write(
+            &reference_path,
+            "1\n00:00:02,000 --> 00:00:03,000\nref one\n\n2\n00:00:05,000 --> 00:00:06,000\nref two\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &subtitle_path,
+            "1\n00:00:01,500 --> 00:00:02,500\nsub one\n\n2\n00:00:04,500 --> 00:00:05,500\nsub two\n",
+        )
+        .unwrap();
+        let engine = NativeFfsubsyncEngine;
+        assert!(engine.capabilities().supports_subtitle_ref);
+        let req = SyncRequest {
+            reference_path,
+            reference_kind: ReferenceKind::Subtitle,
+            subtitle_path,
+            output_path: output_path.clone(),
+            encoding_override: None,
+            language_hint: None,
+            output_encoding: OutputEncoding::Utf8,
+            custom_args: Vec::new(),
+        };
+        let outcome = engine.synchronize(&req, &AtomicBool::new(false)).unwrap();
+        assert_eq!(outcome.offset_ms, Some(500));
+        assert_eq!(outcome.status, SyncStatus::Success);
+        let text = std::fs::read_to_string(&output_path).unwrap();
+        assert!(text.contains("00:00:02,000 --> 00:00:03,000"), "{text}");
+        assert!(text.contains("00:00:05,000 --> 00:00:06,000"), "{text}");
+    }
 
     #[test]
     fn fft_recovers_known_positive_offset_exactly() {

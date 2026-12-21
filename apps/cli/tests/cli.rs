@@ -269,3 +269,175 @@ fn batch_syncs_marks_processed_and_skips_on_second_run() {
         .join("processed_items.ndjson")
         .is_file());
 }
+
+#[test]
+fn config_human_output_matches_legacy_repr() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["config", "set", "sync_tool", "alass"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["config", "list"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("sync_tool = 'alass'"), "{stdout}");
+    assert!(
+        stdout.contains("skip_previously_processed_videos = True"),
+        "{stdout}"
+    );
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["config", "get", "skip_previously_processed_videos"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "True");
+}
+
+#[test]
+fn config_set_recovers_from_invalid_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    std::fs::write(&cfg, "{not valid json").unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["config", "set", "custom_suffix", "_fixed"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(raw["custom_suffix"], "_fixed");
+}
+
+#[test]
+fn legacy_logging_flags_are_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let out = cli(dir.path())
+        .args([
+            "--quiet",
+            "--log-level",
+            "debug",
+            "--no-color",
+            "--config-file",
+        ])
+        .arg(&cfg)
+        .args(["config", "path"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        cfg.display().to_string()
+    );
+}
+
+#[test]
+fn shift_and_convert_exit_codes_and_json_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.srt");
+    let out = cli(dir.path())
+        .args(["shift"])
+        .arg(&missing)
+        .args(["100", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+
+    let bad = dir.path().join("notes.txt");
+    std::fs::write(&bad, "not a subtitle").unwrap();
+
+    let out = cli(dir.path())
+        .args(["shift"])
+        .arg(&bad)
+        .args(["100", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], false);
+
+    let out = cli(dir.path())
+        .args(["convert"])
+        .arg(&bad)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], false);
+
+    let out = cli(dir.path())
+        .args(["convert"])
+        .arg(&missing)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn sync_requires_save_folder_for_destination_save_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let sub = dir.path().join("a.srt");
+    std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["sync"])
+        .arg(&sub)
+        .arg(&sub)
+        .args(["--save-mode", "select_destination_folder", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--save-folder"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn legacy_engine_choices_and_hyphenated_engine_args_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.mkv");
+    let out = cli(dir.path())
+        .args(["sync"])
+        .arg(&missing)
+        .arg(&missing)
+        .args(["-t", "lapse", "--arg", "--gss"])
+        .output()
+        .unwrap();
+    // Parsing succeeded (not a clap usage error); missing inputs fail validation.
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("invalid value"), "{stderr}");
+
+    let folder = dir.path().join("empty");
+    std::fs::create_dir_all(&folder).unwrap();
+    let out = cli(dir.path())
+        .args(["batch", "--folder"])
+        .arg(&folder)
+        .args(["--arg", "--gss", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}

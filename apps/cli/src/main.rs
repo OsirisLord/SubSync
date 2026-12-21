@@ -9,9 +9,10 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 use subsync_config::{
     effective_raw_config, load_raw_config, parse_config_value, save_raw_config, AppConfig,
-    DedupStore,
+    ConfigError, DedupStore,
 };
 use subsync_core::{
     compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths, EngineId,
@@ -37,6 +38,22 @@ struct Cli {
     #[arg(long, global = true)]
     config_file: Option<PathBuf>,
 
+    /// Logging verbosity (accepted for legacy CLI compatibility).
+    #[arg(long, global = true, default_value = "info", value_parser = ["debug", "info", "warning", "error"])]
+    log_level: String,
+
+    /// Suppress informational output (legacy compatibility flag).
+    #[arg(short = 'q', long, global = true)]
+    quiet: bool,
+
+    /// Enable verbose output (legacy compatibility flag).
+    #[arg(short = 'v', long, global = true)]
+    verbose: bool,
+
+    /// Disable colored output (legacy compatibility flag).
+    #[arg(long, global = true)]
+    no_color: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -45,6 +62,9 @@ struct Cli {
 enum EngineArg {
     Alass,
     Ffsubsync,
+    Lapse,
+    #[value(name = "autosubsync", alias = "subsync")]
+    Autosubsync,
 }
 
 impl From<EngineArg> for EngineId {
@@ -52,6 +72,8 @@ impl From<EngineArg> for EngineId {
         match v {
             EngineArg::Alass => Self::Alass,
             EngineArg::Ffsubsync => Self::Ffsubsync,
+            EngineArg::Lapse => Self::Lapse,
+            EngineArg::Autosubsync => Self::Autosubsync,
         }
     }
 }
@@ -148,7 +170,7 @@ enum Commands {
         #[arg(long, conflicts_with = "embedded_subtitles")]
         no_embedded_subtitles: bool,
         /// Additional arguments forwarded to the selected engine.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         arg: Vec<String>,
     },
     /// Shift subtitle timestamps by a fixed number of milliseconds.
@@ -248,6 +270,9 @@ enum Commands {
         /// Keep processing after an individual sync failure.
         #[arg(long)]
         continue_on_error: bool,
+        /// Additional arguments forwarded to the selected engine.
+        #[arg(long, allow_hyphen_values = true)]
+        arg: Vec<String>,
     },
     /// Inspect or modify the persistent user config.
     Config {
@@ -312,10 +337,71 @@ fn default_out_path(input: &Path, suffix: &str, new_ext: Option<&str>) -> PathBu
     parent.join(format!("{stem}{suffix}.{ext}"))
 }
 
+/// Render a config value the way legacy `print(v)` does for `config get`.
 fn json_value_to_plain(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Null => "None".into(),
         other => other.to_string(),
+    }
+}
+
+/// Render a config value the way Python `repr(v)` does for `config list`/`set`.
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::String(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+        other => other.to_string(),
+    }
+}
+
+/// Legacy `cmd_sync` validates save-mode compatibility before running.
+fn validate_save_mode(
+    cfg: &AppConfig,
+    save_mode: Option<SaveMode>,
+    save_folder: Option<&Path>,
+    output_dir: Option<&Path>,
+) -> Result<()> {
+    if output_dir.is_some() {
+        return Ok(());
+    }
+    let mode = save_mode.unwrap_or(cfg.save_mode);
+    if mode == SaveMode::DestinationFolder {
+        let folder = save_folder
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| cfg.destination_folder.clone());
+        if folder.as_deref().is_none_or(str::is_empty) {
+            bail!(
+                "--save-folder (or config key automatic_save_folder) is required when save-mode is select_destination_folder"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Legacy JSON schema exposes the tool return code (0 on success, None on cancellation).
+fn outcome_returncode(outcome: &SyncOutcome) -> Option<i32> {
+    match outcome.status {
+        SyncStatus::Success | SyncStatus::NeedsReview => Some(0),
+        SyncStatus::Failed => Some(1),
+        SyncStatus::Cancelled => None,
+    }
+}
+
+/// Load the raw config for `set`/`unset`, tolerating invalid JSON like legacy CLI
+/// (which logs a warning and starts from an empty object).
+fn load_raw_config_lenient(path: &Path) -> Result<serde_json::Map<String, Value>> {
+    match load_raw_config(path) {
+        Ok(map) => Ok(map),
+        Err(ConfigError::Json(_)) => {
+            eprintln!("warning: Config file is invalid JSON; starting fresh");
+            Ok(serde_json::Map::new())
+        }
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -338,6 +424,7 @@ fn handle_sync(
     no_embedded_subtitles: bool,
     custom_args: Vec<String>,
 ) -> Result<i32> {
+    validate_save_mode(cfg, save_mode.map(Into::into), save_folder.as_deref(), None)?;
     let engine_override = resolve_engine(engine, cfg)?;
     let embedded = if embedded_subtitles {
         Some(true)
@@ -380,6 +467,7 @@ fn handle_sync(
             "output": outcome.output_path,
             "tool": outcome.engine,
             "message": outcome.message,
+            "returncode": outcome_returncode(outcome),
             "elapsed_ms": outcome.elapsed_ms,
             "cancelled": outcome.status == SyncStatus::Cancelled,
             "needs_review": result.needs_review,
@@ -393,7 +481,7 @@ fn handle_sync(
             outcome.elapsed_ms
         );
         if result.needs_review {
-            eprintln!("warning: Result needs review (low-confidence match)");
+            eprintln!("warning: Result needs review (low-confidence verdict)");
         }
     } else {
         eprintln!("Sync failed: {}", outcome.message);
@@ -427,6 +515,7 @@ fn handle_batch(
     continue_on_error: bool,
     save_mode: Option<SaveModeArg>,
     save_folder: Option<PathBuf>,
+    custom_args: &[String],
 ) -> Result<i32> {
     let pairs: Vec<(String, String)> = if video_dir.is_some() || subtitle_dir.is_some() {
         let (Some(video_dir), Some(subtitle_dir)) = (video_dir, subtitle_dir) else {
@@ -476,6 +565,12 @@ fn handle_batch(
         return Ok(0);
     }
 
+    validate_save_mode(
+        cfg,
+        save_mode.map(Into::into),
+        save_folder.as_deref(),
+        output_dir,
+    )?;
     let engine_override = resolve_engine(engine, cfg)?;
     let skip = if skip_processed {
         true
@@ -573,6 +668,7 @@ fn handle_batch(
             language_hint: lang.map(str::to_string),
             output_encoding: output_encoding.map(Into::into),
             embedded_subtitles: embedded,
+            custom_args: custom_args.to_vec(),
             ..Default::default()
         };
         let cancel = AtomicBool::new(false);
@@ -597,7 +693,10 @@ fn handle_batch(
                             "input": subtitle,
                             "reference": reference,
                             "output": Value::Null,
+                            "tool": Value::Null,
                             "message": err.to_string(),
+                            "returncode": 1,
+                            "elapsed_ms": 0,
                             "needs_review": false,
                         }))?
                     );
@@ -708,7 +807,7 @@ fn handle_batch(
             "Batch complete: {ok_count}/{total} ok, {failed_count} failed, {skipped_count} skipped"
         );
         if review_count > 0 {
-            eprintln!("warning: {review_count} result(s) need review (low-confidence match)");
+            eprintln!("warning: {review_count} result(s) need review (low-confidence verdict)");
         }
     }
     Ok(i32::from(failed_count != 0))
@@ -729,6 +828,7 @@ fn batch_json_line(
         "output": outcome.output_path,
         "tool": outcome.engine,
         "message": outcome.message,
+        "returncode": outcome_returncode(outcome),
         "elapsed_ms": outcome.elapsed_ms,
         "needs_review": needs_review,
     })
@@ -751,7 +851,7 @@ fn handle_config(cli: &Cli, operation: ConfigOperation) -> Result<i32> {
                 );
             } else {
                 for key in keys {
-                    println!("{key} = {}", json_value_to_plain(&effective[key]));
+                    println!("{key} = {}", python_repr(&effective[key]));
                 }
             }
         }
@@ -774,7 +874,7 @@ fn handle_config(cli: &Cli, operation: ConfigOperation) -> Result<i32> {
             if !force && !defaults.contains_key(&key) {
                 bail!("Unknown config key: {key} (use --force to set anyway)");
             }
-            let mut raw = load_raw_config(&path)?;
+            let mut raw = load_raw_config_lenient(&path)?;
             let parsed = parse_config_value(&value);
             raw.insert(key.clone(), parsed.clone());
             save_raw_config(&path, &raw)?;
@@ -784,15 +884,11 @@ fn handle_config(cli: &Cli, operation: ConfigOperation) -> Result<i32> {
                     serde_json::to_string(&json!({"ok": true, "key": key, "value": parsed}))?
                 );
             } else {
-                eprintln!(
-                    "Set {key} = {} in {}",
-                    json_value_to_plain(&parsed),
-                    path.display()
-                );
+                eprintln!("Set {key} = {} in {}", python_repr(&parsed), path.display());
             }
         }
         ConfigOperation::Unset { key } => {
-            let mut raw = load_raw_config(&path)?;
+            let mut raw = load_raw_config_lenient(&path)?;
             raw.remove(&key);
             save_raw_config(&path, &raw)?;
             if cli.json {
@@ -863,6 +959,9 @@ fn run(cli: &Cli) -> Result<i32> {
             output_encoding,
         } => {
             let (_, cfg) = load_config(cli.config_file.as_deref())?;
+            if !subtitle.exists() {
+                bail!("Subtitle not found: {}", subtitle.display());
+            }
             let suffix = if *offset_ms >= 0 {
                 format!("_+{offset_ms}ms")
             } else {
@@ -876,23 +975,47 @@ fn run(cli: &Cli) -> Result<i32> {
                 language_hint: lang.clone(),
                 output_encoding: Some((*output_encoding).into()),
             };
-            let res = shift_file(&cfg, subtitle, *offset_ms, &out_path, &opts)
-                .map_err(anyhow::Error::new)?;
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({
-                        "ok": true,
-                        "input": subtitle,
-                        "output": res.output_path,
-                        "milliseconds": offset_ms,
-                        "message": "shifted",
-                    }))?
-                );
-            } else {
-                println!("Shifted {offset_ms:+} ms -> {}", res.output_path.display());
+            let started = Instant::now();
+            match shift_file(&cfg, subtitle, *offset_ms, &out_path, &opts) {
+                Ok(res) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": true,
+                                "input": subtitle,
+                                "output": res.output_path,
+                                "milliseconds": offset_ms,
+                                "message": res.message,
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        println!("Shifted {offset_ms}ms -> {}", res.output_path.display());
+                    }
+                    Ok(0)
+                }
+                Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": false,
+                                "input": subtitle,
+                                "output": Value::Null,
+                                "milliseconds": offset_ms,
+                                "message": err.to_string(),
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Shift failed: {err}");
+                    }
+                    Ok(1)
+                }
             }
-            Ok(0)
         }
         Commands::Convert {
             subtitle,
@@ -902,6 +1025,9 @@ fn run(cli: &Cli) -> Result<i32> {
             output_encoding,
         } => {
             let (_, cfg) = load_config(cli.config_file.as_deref())?;
+            if !subtitle.exists() {
+                bail!("Subtitle not found: {}", subtitle.display());
+            }
             let out_path = output
                 .clone()
                 .unwrap_or_else(|| default_out_path(subtitle, "", Some("srt")));
@@ -910,20 +1036,45 @@ fn run(cli: &Cli) -> Result<i32> {
                 language_hint: lang.clone(),
                 output_encoding: Some((*output_encoding).into()),
             };
-            let res = convert_file(&cfg, subtitle, &out_path, &opts).map_err(anyhow::Error::new)?;
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({
-                        "ok": true,
-                        "input": subtitle,
-                        "output": res.output_path,
-                    }))?
-                );
-            } else {
-                println!("Converted -> {}", res.output_path.display());
+            let started = Instant::now();
+            match convert_file(&cfg, subtitle, &out_path, &opts) {
+                Ok(res) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": true,
+                                "input": subtitle,
+                                "output": res.output_path,
+                                "message": res.message,
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        println!("Converted -> {}", res.output_path.display());
+                    }
+                    Ok(0)
+                }
+                Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": false,
+                                "input": subtitle,
+                                "output": Value::Null,
+                                "message": err.to_string(),
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Conversion failed: {err}");
+                    }
+                    Ok(1)
+                }
             }
-            Ok(0)
         }
         Commands::Pair { refs, subs } => {
             let res = pair_paths(refs, subs);
@@ -959,6 +1110,7 @@ fn run(cli: &Cli) -> Result<i32> {
             continue_on_error,
             save_mode,
             save_folder,
+            arg,
         } => {
             let (config_path, cfg) = load_config(cli.config_file.as_deref())?;
             handle_batch(
@@ -987,6 +1139,7 @@ fn run(cli: &Cli) -> Result<i32> {
                 *continue_on_error,
                 *save_mode,
                 save_folder.clone(),
+                arg,
             )
         }
         Commands::Config { operation } => handle_config(cli, operation.clone()),
@@ -1020,6 +1173,8 @@ fn run(cli: &Cli) -> Result<i32> {
 
 fn main() {
     let cli = Cli::parse();
+    // Accepted legacy logging flags; output stays quiet/plain in this headless build.
+    let _ = (&cli.log_level, cli.quiet, cli.verbose, cli.no_color);
     // Map Ctrl-C/SIGINT to the documented 130 exit code (README CLI contract).
     if let Err(err) = ctrlc::set_handler(|| {
         eprintln!("error: interrupted");
