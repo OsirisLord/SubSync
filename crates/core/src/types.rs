@@ -128,8 +128,9 @@ impl std::str::FromStr for EngineId {
             "ffsubsync" => Ok(Self::Ffsubsync),
             "lapse" => Ok(Self::Lapse),
             "subsync" | "autosubsync" => Ok(Self::Autosubsync),
-            other => Err(CoreError::InvalidInput(format!(
-                "Unknown sync engine: {other}"
+            _ => Err(CoreError::InvalidInput(format!(
+                "Unknown sync tool: {}",
+                value.trim()
             ))),
         }
     }

@@ -7,6 +7,16 @@
 use crate::traits::SyncEngine;
 use subsync_core::{EngineId, ReferenceKind};
 
+/// Match Python `platform.system()` names used in legacy `NO_EXECUTABLE_FOUND`.
+fn platform_os_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "Darwin",
+        "linux" => "Linux",
+        other => other,
+    }
+}
+
 /// Ordered execution plan produced by [`select_engines`].
 #[derive(Debug, Clone)]
 pub struct SelectionPlan {
@@ -34,43 +44,74 @@ pub fn select_engines(
 
     let mut chosen = Vec::new();
     let mut override_dropped = false;
+    let mut fatal_reason: Option<String> = None;
     if let Some(ov) = override_engine {
-        if engines
-            .iter()
-            .any(|e| e.id() == ov && e.is_available() && e.capabilities().supports(ref_kind))
-        {
-            chosen.push(ov);
+        match engines.iter().find(|e| e.id() == ov) {
+            None => {
+                fatal_reason = Some(format!("Unknown sync tool: {ov}"));
+            }
+            Some(engine) if !engine.is_available() => {
+                // Legacy `run_sync` gates executable presence and fails with
+                // `NO_EXECUTABLE_FOUND` instead of silently changing tools.
+                fatal_reason = Some(format!(
+                    "No executable found for {ov} on {}",
+                    platform_os_name()
+                ));
+            }
+            Some(engine) if !engine.capabilities().supports(ref_kind) => {
+                override_dropped = true;
+            }
+            Some(_) => chosen.push(ov),
+        }
+    }
+
+    if fatal_reason.is_none() {
+        for id in preferred_sequence {
+            if chosen.contains(id) {
+                continue;
+            }
+            if engines
+                .iter()
+                .any(|e| e.id() == *id && e.is_available() && e.capabilities().supports(ref_kind))
+            {
+                chosen.push(*id);
+            }
+        }
+    }
+
+    let rationale = if let Some(reason) = fatal_reason {
+        reason
+    } else if override_dropped {
+        if let Some(dropped) = override_engine {
+            let fallback = chosen
+                .first()
+                .copied()
+                .unwrap_or(EngineId::Ffsubsync)
+                .as_str();
+            if ref_kind == ReferenceKind::Subtitle {
+                format!(
+                    "{dropped} does not support subtitle files as reference. Falling back to {fallback}."
+                )
+            } else {
+                format!(
+                    "{dropped} does not support {ref_kind:?} files as reference. Falling back to {fallback}."
+                )
+            }
         } else {
-            override_dropped = true;
+            "No available compatible engine found".into()
         }
-    }
-
-    for id in preferred_sequence {
-        if chosen.contains(id) {
-            continue;
+    } else {
+        match (override_engine, chosen.first()) {
+            (Some(ov), Some(first)) if *first == ov => {
+                format!("User override selected engine `{ov}` for {ref_kind:?} reference.")
+            }
+            (_, Some(first)) => format!(
+                "Selected `{first}` automatically for {ref_kind:?} reference (fallback order: {chosen:?})."
+            ),
+            (_, None) => {
+                format!("No available compatible engine found for {ref_kind:?} reference.")
+            }
         }
-        if engines
-            .iter()
-            .any(|e| e.id() == *id && e.is_available() && e.capabilities().supports(ref_kind))
-        {
-            chosen.push(*id);
-        }
-    }
-
-    let rationale = match (override_engine, chosen.first()) {
-        (Some(ov), Some(first)) if *first == ov => {
-            format!("User override selected engine `{ov}` for {ref_kind:?} reference.")
-        }
-        (_, Some(first)) => format!(
-            "Selected `{first}` automatically for {ref_kind:?} reference (fallback order: {chosen:?})."
-        ),
-        (_, None) => format!("No available compatible engine found for {ref_kind:?} reference."),
-    };
-    let rationale = match override_engine {
-        Some(dropped) if override_dropped => format!(
-            "{dropped} is unavailable or does not support {ref_kind:?} files as reference; falling back. {rationale}"
-        ),
-        _ => rationale,
     };
 
     SelectionPlan {
@@ -176,15 +217,17 @@ mod tests {
         };
         let list: [&dyn SyncEngine; 2] = [&alass, &ffs];
 
-        // ffsubsync does not support subtitle references: upstream falls back
-        // to the default engine and logs a notice.
+        // ffsubsync does not support subtitle references: fall back with the
+        // legacy notice wording.
         let plan = select_engines(&list, ReferenceKind::Subtitle, Some(EngineId::Ffsubsync));
         assert_eq!(plan.order, vec![EngineId::Alass]);
         assert!(plan.override_dropped);
-        assert!(plan.rationale.contains("does not support Subtitle"));
-        assert!(plan.rationale.contains("falling back"));
+        assert_eq!(
+            plan.rationale,
+            "ffsubsync does not support subtitle files as reference. Falling back to alass."
+        );
 
-        // An unavailable override is also dropped.
+        // An unavailable override fails with legacy NO_EXECUTABLE_FOUND.
         let missing = MockEngine {
             id: EngineId::Alass,
             avail: false,
@@ -197,8 +240,11 @@ mod tests {
         };
         let list: [&dyn SyncEngine; 2] = [&missing, &ffs];
         let plan = select_engines(&list, ReferenceKind::Video, Some(EngineId::Alass));
-        assert_eq!(plan.order, vec![EngineId::Ffsubsync]);
-        assert!(plan.override_dropped);
+        assert!(plan.order.is_empty());
+        assert!(plan
+            .rationale
+            .starts_with("No executable found for alass on"));
+        assert!(!plan.override_dropped);
 
         // A compatible override is honored (still followed by the fallback
         // chain) without any fallback notice.

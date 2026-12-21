@@ -5,12 +5,14 @@
 //! Embedded subtitle extraction used to provide a better sync reference for video inputs.
 //! Extraction failures are deliberately non-fatal: the original reference is always retained.
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use subsync_core::{ProgressEvent, ReferenceKind, SubtitleFormat};
+use subsync_core::{pick_unique_path_reserved, ProgressEvent, ReferenceKind, SubtitleFormat};
 use subsync_media::{
-    extract_pgs_cue_timings, extract_subtitle_stream, format_srt_timestamp,
+    codec_to_extension, extract_pgs_cue_timings, extract_subtitle_stream, format_srt_timestamp,
     probe_subtitles_cancellable, EmbeddedSubtitleStream,
 };
 use subsync_subtitle::convert::parse_cues;
@@ -18,6 +20,139 @@ use subsync_subtitle::encoding::decode_bytes;
 
 /// Prefix for user-selected extracted subtitle tracks.
 pub const EXTRACTED_TRACK_PREFIX: &str = "extracted_track";
+
+/// Result of extracting user-selected embedded subtitle streams next to a video.
+#[derive(Debug, Clone, Default)]
+pub struct SelectedExtractionResult {
+    pub extracted_files: Vec<PathBuf>,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
+/// Return a filesystem-safe language tag, ignoring empty or unknown tags.
+#[must_use]
+pub fn sanitize_language_tag(language: &str) -> String {
+    let cleaned: String = language
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case("und")
+        || cleaned.eq_ignore_ascii_case("unknown")
+    {
+        return String::new();
+    }
+    cleaned.chars().take(32).collect()
+}
+
+/// Compute a non-colliding `extracted_track<n>_<lang or subtitle>.<ext>` path
+/// for an embedded stream, mirroring legacy `build_extracted_subtitle_path`.
+#[must_use]
+pub fn build_extracted_subtitle_path<S: BuildHasher>(
+    video_file: &Path,
+    stream: &EmbeddedSubtitleStream,
+    output_dir: Option<&Path>,
+    reserved: &mut HashSet<String, S>,
+) -> PathBuf {
+    let target_dir = output_dir.map_or_else(
+        || {
+            video_file
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        },
+        Path::to_path_buf,
+    );
+    let ext = stream
+        .extension
+        .clone()
+        .or_else(|| codec_to_extension(&stream.codec_name).map(str::to_string))
+        .unwrap_or_else(|| "srt".into());
+    let lang = sanitize_language_tag(&stream.language);
+    let suffix = if lang.is_empty() {
+        "subtitle".to_string()
+    } else {
+        lang
+    };
+    let base = target_dir.join(format!(
+        "{EXTRACTED_TRACK_PREFIX}{}_{suffix}.{ext}",
+        stream.subtitle_order
+    ));
+    pick_unique_path_reserved(&base, reserved)
+}
+
+/// Extract user-selected embedded subtitle streams next to `video_file`,
+/// never overwriting existing files. Mirrors legacy `extract_selected_embedded_subtitles`.
+pub fn extract_selected_embedded_subtitles(
+    video_file: &Path,
+    streams: &[EmbeddedSubtitleStream],
+    output_dir: Option<&Path>,
+    cancel: &AtomicBool,
+) -> SelectedExtractionResult {
+    if !video_file.is_file() {
+        return SelectedExtractionResult {
+            error: Some(format!("Video file not found: {}", video_file.display())),
+            ..SelectedExtractionResult::default()
+        };
+    }
+    let extractable: Vec<&EmbeddedSubtitleStream> =
+        streams.iter().filter(|s| s.is_extractable()).collect();
+    if extractable.is_empty() {
+        return SelectedExtractionResult {
+            error: Some("No compatible embedded subtitles were found in this video file.".into()),
+            ..SelectedExtractionResult::default()
+        };
+    }
+
+    let mut reserved = HashSet::new();
+    let mut targets = Vec::with_capacity(extractable.len());
+    for stream in &extractable {
+        let path = build_extracted_subtitle_path(video_file, stream, output_dir, &mut reserved);
+        targets.push(((*stream).clone(), path));
+    }
+    if let Some((_, first_path)) = targets.first() {
+        if let Err(write_err) = subsync_platform::check_file_writable(first_path) {
+            return SelectedExtractionResult {
+                error: Some(format!("Subtitle extraction failed: {write_err}")),
+                ..SelectedExtractionResult::default()
+            };
+        }
+    }
+
+    let mut extracted_files = Vec::new();
+    for (stream, path) in targets {
+        match extract_subtitle_stream(
+            video_file,
+            stream.stream_index,
+            &stream.codec_name,
+            &path,
+            cancel,
+        ) {
+            Ok(Some(_)) => extracted_files.push(path),
+            Ok(None) => {
+                return SelectedExtractionResult {
+                    extracted_files,
+                    error: None,
+                    cancelled: true,
+                };
+            }
+            Err(err) => {
+                return SelectedExtractionResult {
+                    extracted_files,
+                    error: Some(format!("Subtitle extraction failed: {err}")),
+                    cancelled: false,
+                };
+            }
+        }
+    }
+    SelectedExtractionResult {
+        extracted_files,
+        error: None,
+        cancelled: false,
+    }
+}
 
 /// Parameters controlling embedded-subtitle reference preparation.
 #[derive(Clone, Copy)]
@@ -138,12 +273,13 @@ pub fn should_extract_subtitles(
     }
 }
 
-/// Pick the extracted subtitle whose cue count is closest to the target subtitle.
+/// Pick the extracted subtitle whose cue count is closest to the target subtitle,
+/// returning the path plus the legacy score label.
 /// When the target cannot be parsed, choose the extracted file with the most cues.
-fn choose_best_candidate(
+fn choose_best_candidate_with_score(
     target_cue_count: Option<usize>,
     candidates: &[(PathBuf, Option<usize>)],
-) -> Option<PathBuf> {
+) -> Option<(PathBuf, String)> {
     match target_cue_count {
         None => {
             let mut best: Option<(&PathBuf, usize)> = None;
@@ -153,7 +289,7 @@ fn choose_best_candidate(
                     best = Some((path, *count));
                 }
             }
-            best.map(|(path, _)| path.clone())
+            best.map(|(path, _)| (path.clone(), "Used the longest subtitle file".into()))
         }
         Some(target) => {
             let mut best: Option<(&PathBuf, usize)> = None;
@@ -164,9 +300,18 @@ fn choose_best_candidate(
                     best = Some((path, diff));
                 }
             }
-            best.map(|(path, _)| path.clone())
+            best.map(|(path, diff)| (path.clone(), diff.to_string()))
         }
     }
+}
+
+/// Pick the extracted subtitle whose cue count is closest to the target subtitle.
+#[cfg(test)]
+fn choose_best_candidate(
+    target_cue_count: Option<usize>,
+    candidates: &[(PathBuf, Option<usize>)],
+) -> Option<PathBuf> {
+    choose_best_candidate_with_score(target_cue_count, candidates).map(|(path, _)| path)
 }
 
 fn emit_log(options: &ReferenceOptions<'_>, line: impl Into<String>) {
@@ -175,7 +320,8 @@ fn emit_log(options: &ReferenceOptions<'_>, line: impl Into<String>) {
     }
 }
 
-fn write_pgs_timing_srt(path: &Path, cues: &[(f64, f64)]) -> std::io::Result<()> {
+/// Format PGS packet timings as a placeholder SRT document (legacy parity).
+fn format_pgs_timing_srt(cues: &[(f64, f64)]) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     for (idx, &(start_sec, end_sec)) in cues.iter().enumerate() {
@@ -189,7 +335,27 @@ fn write_pgs_timing_srt(path: &Path, cues: &[(f64, f64)]) -> std::io::Result<()>
             format_srt_timestamp(end)
         );
     }
-    std::fs::write(path, out)
+    out
+}
+
+#[cfg(test)]
+fn write_pgs_timing_srt(path: &Path, cues: &[(f64, f64)]) -> std::io::Result<()> {
+    std::fs::write(path, format_pgs_timing_srt(cues))
+}
+
+/// Write PGS timing cues into a unique temporary SRT in the logs directory,
+/// named `autosubsync_pgs_*.srt` like legacy `extract_pgs_timings_to_srt`.
+fn create_pgs_timing_srt_file(cues: &[(f64, f64)]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    let dir = subsync_platform::logs_dir().map_err(std::io::Error::other)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix("autosubsync_pgs_")
+        .suffix(".srt")
+        .tempfile_in(dir)?;
+    tmp.write_all(format_pgs_timing_srt(cues).as_bytes())?;
+    tmp.flush()?;
+    let (_file, path) = tmp.keep().map_err(|err| err.error)?;
+    Ok(path)
 }
 
 /// Probe `reference` (a video file) for extractable embedded subtitles, extract them,
@@ -214,133 +380,224 @@ pub fn prepare_sync_reference(
 
     emit_log(options, "Checking video for embedded subtitles...");
     // Probe failures and empty results both degrade to "no embedded subs"
-    // (upstream parity: probing errors are never fatal).
-    let Ok(Some(probe)) = probe_subtitles_cancellable(reference, cancel) else {
-        return unchanged;
+    // (upstream parity: probing errors are never fatal and are logged).
+    let probe = match probe_subtitles_cancellable(reference, cancel) {
+        Ok(Some(probe)) => Some(probe),
+        Ok(None) => return unchanged,
+        Err(err) => {
+            if cancel.load(Ordering::Relaxed) {
+                return unchanged;
+            }
+            let message = if reference.is_file() {
+                match err {
+                    subsync_media::MediaError::ToolMissing(tool) => {
+                        format!("Subtitle extraction failed: {tool} not found")
+                    }
+                    subsync_media::MediaError::SubprocessFailed { .. } => {
+                        "FFprobe failed to analyze video file".to_string()
+                    }
+                    other => format!("Subtitle extraction failed: {other}"),
+                }
+            } else {
+                format!("Video file not found: {}", reference.display())
+            };
+            emit_log(options, message);
+            None
+        }
     };
-    let compatible: Vec<&EmbeddedSubtitleStream> = probe
-        .streams
+    let empty_streams = Vec::new();
+    let streams = probe.as_ref().map_or(&empty_streams, |p| &p.streams);
+    let compatible: Vec<&EmbeddedSubtitleStream> = streams
         .iter()
         .filter(|stream| stream.is_extractable())
         .collect();
-    let pgs_stream = probe
-        .streams
+    let pgs_stream = streams
         .iter()
         .find(|stream| stream.codec_name.eq_ignore_ascii_case("hdmv_pgs_subtitle"));
 
     let tool = options.tool.trim().to_ascii_lowercase();
-    if compatible.is_empty() && (tool != "alass" || pgs_stream.is_none()) {
-        emit_log(options, "No compatible embedded subtitles found");
-        return unchanged;
-    }
-
-    let file_name = reference
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("reference");
-    let extracted_dir = output_dir.join(format!("extracted_subtitles_{file_name}"));
-    if std::fs::create_dir_all(&extracted_dir).is_err() {
-        return unchanged;
-    }
-
+    let extracted_dir = {
+        let file_name = reference
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("reference");
+        output_dir.join(format!("extracted_subtitles_{file_name}"))
+    };
+    let mut created_dir = false;
     let mut candidates: Vec<(PathBuf, Option<usize>)> = Vec::new();
-    for (i, stream) in compatible.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = std::fs::remove_dir_all(&extracted_dir);
+
+    if !compatible.is_empty() {
+        if std::fs::create_dir_all(&extracted_dir).is_err() {
             return unchanged;
         }
-        let Some(ext) = stream.extension.as_deref() else {
-            continue;
-        };
-        let lang = stream.language.trim();
-        let lang_suffix = if lang.is_empty() {
-            String::new()
-        } else {
-            format!("_{lang}")
-        };
-        let out_path = extracted_dir.join(format!("subtitle_{}{lang_suffix}.{ext}", i + 1));
-        match extract_subtitle_stream(
-            reference,
-            stream.stream_index,
-            &stream.codec_name,
-            &out_path,
-            cancel,
-        ) {
-            Ok(Some(_)) => candidates.push((out_path.clone(), count_cues(&out_path))),
-            Ok(None) => {
-                let _ = std::fs::remove_dir_all(&extracted_dir);
-                return unchanged;
-            }
-            // Extraction failure: skip this candidate and keep scanning.
-            Err(_) => {}
-        }
-    }
-
-    let target_count = count_cues(subtitle);
-    if let Some(best) = choose_best_candidate(target_count, &candidates) {
+        created_dir = true;
         emit_log(
             options,
             format!(
-                "Selected embedded subtitle {} for synchronization",
-                best.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("subtitle")
+                "Found {} compatible subtitle(s) in video file. Extracting to: {}",
+                compatible.len(),
+                extracted_dir.display()
             ),
         );
-        return PreparedReference {
-            original_reference: reference.to_path_buf(),
-            effective_reference: best,
-            extracted_dir: Some(extracted_dir),
-            temp_files: Vec::new(),
-        };
+        for (i, stream) in compatible.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_dir_all(&extracted_dir);
+                return unchanged;
+            }
+            let Some(ext) = stream.extension.as_deref() else {
+                continue;
+            };
+            let lang = stream.language.trim();
+            let lang_suffix = if lang.is_empty() {
+                String::new()
+            } else {
+                format!("_{lang}")
+            };
+            let out_path = extracted_dir.join(format!("subtitle_{}{lang_suffix}.{ext}", i + 1));
+            match extract_subtitle_stream(
+                reference,
+                stream.stream_index,
+                &stream.codec_name,
+                &out_path,
+                cancel,
+            ) {
+                Ok(Some(path)) => {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        emit_log(options, format!("Successfully extracted: {name}"));
+                    }
+                    candidates.push((out_path, count_cues(&path)));
+                }
+                Ok(None) => {
+                    let _ = std::fs::remove_dir_all(&extracted_dir);
+                    return unchanged;
+                }
+                // Extraction failure: log and keep scanning remaining streams.
+                Err(err) => emit_log(
+                    options,
+                    format!("Extraction failed: Subtitle extraction failed: {err}"),
+                ),
+            }
+        }
+    }
+
+    if !candidates.is_empty() {
+        emit_log(options, "Choosing best subtitle match...");
+        let target_count = count_cues(subtitle);
+        if let Some((best, score)) = choose_best_candidate_with_score(target_count, &candidates) {
+            emit_log(
+                options,
+                format!(
+                    "Selected: {} with timestamp difference: {score}",
+                    best.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("subtitle")
+                ),
+            );
+            return PreparedReference {
+                original_reference: reference.to_path_buf(),
+                effective_reference: best,
+                extracted_dir: Some(extracted_dir),
+                temp_files: Vec::new(),
+            };
+        }
     }
 
     // Legacy alass fallback: derive timing-only SRT cues from PGS subtitle packets.
     if tool == "alass" {
         if let Some(stream) = pgs_stream {
-            emit_log(options, "Checking video for PGS subtitle timings...");
+            emit_log(options, "Checking for PGS subtitles...");
+            let stream_spec = format!("0:s:{}", stream.subtitle_order.saturating_sub(1));
+            let mut reason = format!("No usable PGS timing packets in stream {stream_spec}");
             let cues = match extract_pgs_cue_timings(reference, stream.stream_index, cancel) {
                 Ok(Some(cues)) => cues,
                 Ok(None) => {
-                    let _ = std::fs::remove_dir_all(&extracted_dir);
+                    if created_dir {
+                        let _ = std::fs::remove_dir_all(&extracted_dir);
+                    }
                     return unchanged;
                 }
-                Err(_) => Vec::new(),
+                Err(err) => {
+                    reason = format!("PGS timing extraction failed: {err}");
+                    Vec::new()
+                }
             };
             if !cues.is_empty() {
-                let pgs_path = extracted_dir.join("subtitle_pgs_timings.srt");
-                if write_pgs_timing_srt(&pgs_path, &cues).is_ok() {
-                    emit_log(
-                        options,
-                        format!(
-                            "Using embedded PGS subtitle timings as reference ({} cues)",
-                            cues.len()
-                        ),
-                    );
-                    return PreparedReference {
-                        original_reference: reference.to_path_buf(),
-                        effective_reference: pgs_path.clone(),
-                        extracted_dir: Some(extracted_dir),
-                        temp_files: vec![pgs_path],
-                    };
+                match create_pgs_timing_srt_file(&cues) {
+                    Ok(pgs_path) => {
+                        emit_log(
+                            options,
+                            format!(
+                                "Using embedded PGS subtitles as reference (Detected PGS stream {stream_spec}; {} cues).",
+                                cues.len()
+                            ),
+                        );
+                        let kept_dir = if options.keep_extracted {
+                            created_dir.then_some(extracted_dir.clone())
+                        } else {
+                            if created_dir {
+                                let _ = std::fs::remove_dir_all(&extracted_dir);
+                            }
+                            None
+                        };
+                        return PreparedReference {
+                            original_reference: reference.to_path_buf(),
+                            effective_reference: pgs_path.clone(),
+                            extracted_dir: kept_dir,
+                            temp_files: vec![pgs_path],
+                        };
+                    }
+                    Err(err) => {
+                        reason = format!("PGS timing extraction failed: {err}");
+                    }
                 }
             }
             emit_log(
                 options,
-                "No usable PGS subtitle timings; falling back to video/audio sync",
+                format!("No usable PGS subtitles found ({reason}). Using video audio."),
+            );
+            return finish_unchanged(
+                reference,
+                &extracted_dir,
+                created_dir,
+                options.keep_extracted,
+                unchanged,
             );
         }
     }
 
-    if options.keep_extracted {
+    emit_log(
+        options,
+        "No compatible subtitles found to extract, using video...",
+    );
+    finish_unchanged(
+        reference,
+        &extracted_dir,
+        created_dir,
+        options.keep_extracted,
+        unchanged,
+    )
+}
+
+/// Keep the extracted folder when requested, otherwise delete it and fall back
+/// to the original reference.
+fn finish_unchanged(
+    reference: &Path,
+    extracted_dir: &Path,
+    created_dir: bool,
+    keep_extracted: bool,
+    unchanged: PreparedReference,
+) -> PreparedReference {
+    if keep_extracted && created_dir {
         PreparedReference {
             original_reference: reference.to_path_buf(),
             effective_reference: reference.to_path_buf(),
-            extracted_dir: Some(extracted_dir),
+            extracted_dir: Some(extracted_dir.to_path_buf()),
             temp_files: Vec::new(),
         }
     } else {
-        let _ = std::fs::remove_dir_all(&extracted_dir);
+        if created_dir {
+            let _ = std::fs::remove_dir_all(extracted_dir);
+        }
         unchanged
     }
 }
@@ -358,6 +615,49 @@ mod tests {
             sync_extracted_tracks_against_audio: true,
             progress: None,
         }
+    }
+
+    #[test]
+    fn sanitize_language_tag_matches_legacy() {
+        assert_eq!(sanitize_language_tag(" eng "), "eng");
+        assert_eq!(sanitize_language_tag("pt-BR"), "pt-BR");
+        assert_eq!(sanitize_language_tag("en/US:1"), "enUS1");
+        assert_eq!(sanitize_language_tag("und"), "");
+        assert_eq!(sanitize_language_tag("UNKNOWN"), "");
+        assert_eq!(sanitize_language_tag(""), "");
+        let long = "a".repeat(40);
+        assert_eq!(sanitize_language_tag(&long).len(), 32);
+    }
+
+    #[test]
+    fn build_extracted_subtitle_path_uses_track_prefix_and_unique_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("movie.mkv");
+        let stream = EmbeddedSubtitleStream {
+            stream_index: 3,
+            subtitle_order: 2,
+            codec_name: "subrip".into(),
+            extension: Some("srt".into()),
+            language: "eng".into(),
+            title: String::new(),
+            is_default: false,
+            is_forced: false,
+        };
+        let mut reserved = HashSet::new();
+        let first = build_extracted_subtitle_path(&video, &stream, None, &mut reserved);
+        assert_eq!(first, dir.path().join("extracted_track2_eng.srt"));
+        let second = build_extracted_subtitle_path(&video, &stream, None, &mut reserved);
+        assert_eq!(second, dir.path().join("extracted_track2_eng_2.srt"));
+
+        let unknown = EmbeddedSubtitleStream {
+            language: "und".into(),
+            extension: None,
+            codec_name: "hdmv_pgs_subtitle".into(),
+            ..stream
+        };
+        let mut reserved = HashSet::new();
+        let path = build_extracted_subtitle_path(&video, &unknown, None, &mut reserved);
+        assert_eq!(path, dir.path().join("extracted_track2_subtitle.srt"));
     }
 
     #[test]
@@ -456,6 +756,34 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("1\n00:00:01,000 --> 00:00:02,500\nPGS"));
         assert!(text.contains("2\n00:00:03,000 --> 00:00:03,050\nPGS"));
+    }
+
+    #[test]
+    fn pgs_temp_file_uses_legacy_prefix_and_logs_directory() {
+        let path = create_pgs_timing_srt_file(&[(1.0, 2.0)]).unwrap();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(name.starts_with("autosubsync_pgs_"), "{name}");
+        assert!(
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("srt")),
+            "{name}"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("00:00:01,000 --> 00:00:02,000"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn longest_candidate_score_matches_legacy_label() {
+        let candidates = vec![
+            (PathBuf::from("a.srt"), Some(10)),
+            (PathBuf::from("b.srt"), Some(40)),
+        ];
+        let (_, score) = choose_best_candidate_with_score(None, &candidates).unwrap();
+        assert_eq!(score, "Used the longest subtitle file");
+        let (_, score) = choose_best_candidate_with_score(Some(42), &candidates).unwrap();
+        assert_eq!(score, "2");
     }
 
     #[test]

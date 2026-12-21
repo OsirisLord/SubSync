@@ -72,30 +72,7 @@ pub struct OutputPathOptions<'a> {
     pub subtitle_was_converted: bool,
 }
 
-/// Return a non-colliding path by appending `_2`, `_3`, ... before the extension.
-#[must_use]
-pub fn pick_unique_path(base_path: &Path) -> PathBuf {
-    if !base_path.exists() {
-        return base_path.to_path_buf();
-    }
-    let parent = base_path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = base_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("subtitle");
-    let ext = base_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map_or_else(String::new, |e| format!(".{e}"));
-    let mut counter = 2u32;
-    loop {
-        let candidate = parent.join(format!("{stem}_{counter}{ext}"));
-        if !candidate.exists() {
-            return candidate;
-        }
-        counter += 1;
-    }
-}
+pub use subsync_core::pick_unique_path;
 
 /// Compute the legacy-compatible output path for a sync operation.
 #[must_use]
@@ -265,7 +242,7 @@ pub fn configured_engine(cfg: &AppConfig) -> Result<Option<EngineId>, JobError> 
     }
     EngineId::from_str(configured)
         .map(Some)
-        .map_err(|err| JobError::InvalidConfig(format!("invalid sync_tool: {err}")))
+        .map_err(|_| JobError::InvalidConfig(format!("Unknown sync tool: {}", configured.trim())))
 }
 
 /// Subtitle extensions the legacy app treats as subtitle files (upstream `constants.py`).

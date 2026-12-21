@@ -112,6 +112,54 @@ pub fn default_portable_data_dir() -> Option<PathBuf> {
     Some(exe.parent()?.join(PORTABLE_DATA_DIR_NAME))
 }
 
+/// Standard OS temp-based logs directory for `SubSync`.
+///
+/// Mirrors legacy `get_system_logs_directory()` (`%TEMP%/SubSync` on Windows).
+#[must_use]
+pub fn system_logs_dir() -> PathBuf {
+    std::env::temp_dir().join("SubSync")
+}
+
+/// Resolve the logs directory used for transient sync artifacts (for example
+/// temporary PGS timing SRTs). Uses `<portable>/logs` when a portable data
+/// directory is present, otherwise [`system_logs_dir`].
+pub fn logs_dir() -> Result<PathBuf, PlatformError> {
+    let dir = portable_data_dir().map_or_else(system_logs_dir, |portable| portable.join("logs"));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Check whether `file_path` can be written (or created in its parent directory).
+///
+/// Mirrors legacy `check_file_writable`: existing files are opened in append
+/// mode without truncation; missing files trigger a temporary-file probe in
+/// the parent directory (creating it if necessary).
+pub fn check_file_writable(file_path: &Path) -> Result<(), String> {
+    if file_path.as_os_str().is_empty() {
+        return Err("No file path provided.".into());
+    }
+    if file_path.exists() {
+        return std::fs::OpenOptions::new()
+            .append(true)
+            .open(file_path)
+            .map(|_| ())
+            .map_err(|err| err.to_string());
+    }
+    let parent = file_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let probe = tempfile::Builder::new()
+        .prefix(".test_write_")
+        .tempfile_in(parent)
+        .map_err(|err| err.to_string())?;
+    drop(probe);
+    Ok(())
+}
+
 /// Create a `std::process::Command` configured to hide console windows on Windows.
 #[must_use]
 pub fn silent_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -254,5 +302,22 @@ mod tests {
     fn legacy_portable_data_dir_name_is_recognized() {
         assert_eq!(PORTABLE_DATA_DIR_NAME, "SubSync_data");
         assert_eq!(LEGACY_PORTABLE_DATA_DIR_NAME, "AutoSubSync_data");
+    }
+
+    #[test]
+    fn system_logs_dir_is_under_temp() {
+        assert_eq!(system_logs_dir(), std::env::temp_dir().join("SubSync"));
+    }
+
+    #[test]
+    fn check_file_writable_accepts_new_and_existing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("nested").join("out.srt");
+        assert!(check_file_writable(&target).is_ok());
+        assert!(target.parent().unwrap().is_dir());
+        std::fs::write(&target, b"data").unwrap();
+        assert!(check_file_writable(&target).is_ok());
+        assert_eq!(std::fs::read(&target).unwrap(), b"data");
+        assert!(check_file_writable(Path::new("")).is_err());
     }
 }

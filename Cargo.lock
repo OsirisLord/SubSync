@@ -4827,6 +4827,7 @@ dependencies = [
  "subsync-core",
  "subsync-engines",
  "subsync-media",
+ "subsync-platform",
  "subsync-subtitle",
  "tempfile",
  "thiserror 2.0.21",

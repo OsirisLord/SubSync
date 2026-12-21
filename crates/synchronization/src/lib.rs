@@ -19,7 +19,9 @@ use subsync_engines::{
 pub mod reference;
 
 pub use reference::{
-    prepare_sync_reference, should_extract_subtitles, PreparedReference, ReferenceOptions,
+    build_extracted_subtitle_path, extract_selected_embedded_subtitles, prepare_sync_reference,
+    sanitize_language_tag, should_extract_subtitles, PreparedReference, ReferenceOptions,
+    SelectedExtractionResult, EXTRACTED_TRACK_PREFIX,
 };
 
 /// Facade re-export: media helpers (audio wrapping, probing) stay reachable
