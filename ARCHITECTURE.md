@@ -9,7 +9,7 @@ crates/synchronization    -> Orchestration (std::thread + std::sync::mpsc, fallb
 crates/engines            -> SyncEngine trait, selector, Stage 1 alass, Stage 2 native rustfft
 crates/media              -> ffprobe embedded subtitle inspection & ffmpeg audio PCM fallback
 crates/subtitle           -> Encoding (chardetng + encoding_rs + override + BOM), shift, convert
-crates/config             -> JSON settings, portable mode (AutoSubSync_data), NDJSON dedup store
+crates/config             -> JSON settings, portable mode (SubSync_data, legacy AutoSubSync_data fallback), NDJSON dedup store
 crates/platform           -> Atomic writes, config dirs, Windows CREATE_NO_WINDOW helper
 crates/core               -> Domain types, errors, filename pairing, partial SHA-256 hash
 ```

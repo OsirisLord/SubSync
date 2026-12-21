@@ -1,3 +1,5 @@
+{{! SPDX-License-Identifier: GPL-3.0-or-later }}
+{{! Copyright (c) 2026 SubSync Contributors }}
 SubSync — Third-Party Licenses
 ======================================
 
@@ -10,22 +12,20 @@ Overview
 --------
 
 {{#each overview}}
-- {{name}} ({{count}}) — {{id}}
+- {{{name}}} ({{count}}) — {{{id}}}
 {{/each}}
 
 License texts and crate attribution
 -----------------------------------
 
 {{#each licenses}}
-{{id}}
-{{#each text}}
+{{{id}}}
 --------------------------------------------------------------------------------
-{{{.}}}
-{{/each}}
+{{{text}}}
 
 Used by:
 {{#each used_by}}
-- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
 {{/each}}
 
 {{/each}}

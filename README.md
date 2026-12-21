@@ -13,6 +13,8 @@ Release artifacts are produced by `.github/workflows/release-rust.yml` on `v*` t
 
 - `SubSync-<tag>-windows-x64-portable.zip` — extract and run `subsync-desktop.exe`
   or `subsync-cli.exe`; includes `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES`.
+  Portable settings live in `SubSync_data` next to the executables (the legacy `AutoSubSync_data`
+  folder is still recognized).
 - `SubSync-<version>-windows-x64-setup.exe` — Inno Setup installer.
 - `*.sha256` — SHA-256 checksum files for every artifact.
 

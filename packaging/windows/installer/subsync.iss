@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 SubSync Contributors
 # SubSync Packaging — Windows Inno Setup Script (ADR-004 & ADR-005)
 # Built in GitHub Actions against x86_64-pc-windows-msvc release artifacts.
 # Pass /DMyAppVersion=<semver> (without leading "v") when invoking ISCC.
