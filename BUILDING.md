@@ -66,10 +66,10 @@ dependency graph changes:
 cargo install --locked --features cli cargo-about
 cargo about generate about.hbs -o THIRD_PARTY_LICENSES
 & "C:\Program Files\Inno Setup 7\ISCC.exe" `
-  "/DMyAppVersion=0.1.0" packaging\windows\installer\subsync.iss
+  "/DMyAppVersion=0.1.1" packaging\windows\installer\subsync.iss
 ```
 
-The installer is written to `dist\SubSync-0.1.0-windows-x64-setup.exe`.
+The installer is written to `dist\SubSync-0.1.1-windows-x64-setup.exe`.
 
 ## GitHub Actions
 

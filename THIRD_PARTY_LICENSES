@@ -1820,16 +1820,16 @@ The GNU General Public License does not permit incorporating your program into p
 
 
 Used by:
-- subsync-cli 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-desktop 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-config 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-core 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-engines 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-jobs 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-media 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-platform 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-subtitle 0.1.0 (https://github.com/OsirisLord/SubSync)
-- subsync-synchronization 0.1.0 (https://github.com/OsirisLord/SubSync)
+- subsync-cli 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-desktop 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-config 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-core 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-engines 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-jobs 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-media 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-platform 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-subtitle 0.1.1 (https://github.com/OsirisLord/SubSync)
+- subsync-synchronization 0.1.1 (https://github.com/OsirisLord/SubSync)
 
 ISC
 --------------------------------------------------------------------------------

@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4735,7 +4735,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "proptest",
@@ -4748,7 +4748,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rfd",
  "serde_json",
@@ -4765,7 +4765,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-engines"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustfft",
  "serde",
@@ -4779,7 +4779,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-jobs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "subsync-config",
  "subsync-core",
@@ -4793,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4804,7 +4804,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "tempfile",
@@ -4813,7 +4813,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-subtitle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-synchronization"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "subsync-core",
  "subsync-engines",
@@ -4839,7 +4839,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-updater"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "serde",

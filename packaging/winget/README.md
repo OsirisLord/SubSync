@@ -8,7 +8,7 @@ the hosted runner, then publishes the YAML files alongside the release assets.
 To generate the same manifest locally after building an installer:
 
 ```powershell
-$version = "0.1.0"
+$version = "0.1.1"
 $installer = "dist/SubSync-$version-windows-x64-setup.exe"
 $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash
 & .\packaging\winget\New-Manifest.ps1 `

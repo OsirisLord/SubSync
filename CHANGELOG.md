@@ -21,6 +21,18 @@
   `alass` beside container binaries.
 - Added a release-oriented testing plan and refreshed project documentation.
 
+## 0.1.1 - 2026-12-23
+
+- Completed the branded desktop GUI with consistent navigation/action icons,
+  settings persistence, improved empty/error/success states, and clearer job
+  feedback.
+- Embedded the original SubSync SVG identity, removed retired Python and legacy
+  screenshot clutter, and refreshed the README, Docker validation, and release
+  testing plan.
+- Modernized the workspace to Rust 2024 with Cargo resolver 3 and verified
+  Windows packaging, installer install/uninstall, CLI/updater smoke tests, and
+  Docker runtime checks.
+
 ## 0.1.0
 
 - Initial Rust SubSync Windows release with the CLI, Slint desktop app,
