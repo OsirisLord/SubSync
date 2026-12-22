@@ -22,8 +22,8 @@ Inno installer and portable ZIP for tags. The Docker workflow builds both
 Dockerfiles on an Ubuntu runner; Docker is not installed locally by this
 project.
 
-The legacy Python tests under `tests/` remain parity/regression tests for the
-read-only Python oracle. They are independent of the Rust release pipeline and
-may require the optional Python dependencies listed in `pyproject.toml`.
+The complete verification matrix, including the recorded legacy baseline and
+the post-migration acceptance criteria, is maintained in
+[TESTING_PLAN.md](TESTING_PLAN.md).
 
 [BUILDING.md]: BUILDING.md

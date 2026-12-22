@@ -37,11 +37,8 @@ impl AlassEngine {
         } else {
             "alass-linux64"
         };
-        // Check bundled legacy repo resource path first.
-        let repo_candidate = PathBuf::from("main")
-            .join("resources")
-            .join("alass-bin")
-            .join(exe_name);
+        // Check the Rust-owned repository resource path first.
+        let repo_candidate = PathBuf::from("resources").join("alass-bin").join(exe_name);
         if repo_candidate.is_file() {
             return Some(repo_candidate);
         }

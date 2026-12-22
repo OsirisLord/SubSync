@@ -1,7 +1,11 @@
 # Phase 0 — Legacy Python Baseline Triage
 
-**Baseline command:** `python -m unittest discover -s tests` (HEAD `865e989`, Python 3.13.5, Windows 11)
-**Result:** `TOTAL=260, FAIL=14, ERR=30, SKIP=5`
+This is a historical record of the last legacy-Python baseline run. It is not a
+current release gate: the Python implementation was removed after this run and
+the Rust fixtures under `tests/fixtures` were retained for migration parity.
+
+**Baseline command:** `C:\Users\Ahmed Mekawi\AppData\Local\Programs\Python\Python313\python.exe -m pytest tests -q` (Python 3.13.5, Windows)
+**Result:** `74 passed, 178 failed, 22 skipped, 34 errors, 15 warnings`
 
 ## Installed vs Missing Python Dependencies
 - **Installed:** `charset_normalizer`, `rich`, `requests`, `psutil`, `platformdirs`, `onnxruntime`
@@ -19,5 +23,8 @@
 | **Confirmed core logic bugs** | **0** | No confirmed core pairing/shift/conversion defects in baseline |
 
 ## Conclusion
-The 44 baseline failures are environment/dependency/cross-platform-mocking mismatches, not confirmed logic bugs.
+The failed legacy run was dominated by missing PyQt6 and optional media/sync
+packages, Windows permission behavior, and platform-specific path assumptions.
+It did not provide a clean legacy release gate. The Rust workspace tests and
+Windows packaging checks are the authoritative gates after migration.
 Encoding detection for short CP1252/CP1254/CP1250 files remains inherently ambiguous across detectors; therefore ADR-003 mandates a user-selectable encoding override and configurable UTF-8 BOM output.

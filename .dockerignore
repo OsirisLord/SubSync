@@ -9,7 +9,6 @@ packaging/
 docs/
 images/
 tests/
-main/
 __pycache__/
 *.pyc
 *.pyo

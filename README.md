@@ -4,8 +4,8 @@ SubSync is a native Rust subtitle synchronization tool with a headless CLI
 (`subsync-cli.exe`) and Slint desktop GUI (`subsync-desktop.exe`). It supports
 video, audio, and subtitle references, embedded subtitle extraction, batch
 pairing, format conversion, millisecond shifting, and a native ffsubsync-style
-engine. The original Python sources remain in `main/` as a read-only parity
-oracle and are not part of the Rust distribution.
+engine. The Rust implementation is self-contained; migration parity is retained
+through the checked-in fixtures under `tests/fixtures`.
 
 ## Features
 

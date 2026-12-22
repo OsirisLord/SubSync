@@ -120,7 +120,9 @@ jobs:
           if ($version -ne $manifest.Matches[0].Groups[1].Value) { throw "Tag $tag does not match Cargo.toml version" }
           if (Test-Path dist) { Remove-Item -LiteralPath dist -Recurse -Force }
           New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/portable/resources/alass-bin | Out-Null
           Copy-Item target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe, target/x86_64-pc-windows-gnullvm/release/subsync-desktop.exe, target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe -Destination dist/portable
+          Copy-Item resources/alass-bin/alass-cli.exe -Destination dist/portable/resources/alass-bin
           Copy-Item LICENSE, NOTICE, THIRD_PARTY_LICENSES -Destination dist/portable
           $portable = "dist/SubSync-$tag-windows-x64-portable.zip"
           Compress-Archive -Path dist/portable/* -DestinationPath $portable -Force

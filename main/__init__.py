@@ -1,1 +1,0 @@
-# AutoSubSync main package

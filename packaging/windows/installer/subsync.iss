@@ -32,6 +32,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-updater.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\resources\alass-bin\alass-cli.exe"; DestDir: "{app}\resources\alass-bin"; Flags: ignoreversion
 Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\THIRD_PARTY_LICENSES"; DestDir: "{app}"; Flags: ignoreversion
