@@ -1,7 +1,8 @@
 # Building SubSync (Windows)
 
-The workspace is developed locally with the GNU toolchain (MinGW-w64) and released with the MSVC
-toolchain in GitHub Actions (`ADR-006`). No local Visual Studio Build Tools are required.
+The workspace is developed locally with the `x86_64-pc-windows-gnullvm` target and llvm-mingw, and
+released with the MSVC toolchain in GitHub Actions (`ADR-006`). No local Visual Studio Build Tools
+are required.
 
 ## Local Setup (Windows, gnullvm target + llvm-mingw)
 
@@ -38,8 +39,9 @@ cargo test --workspace --locked
 cargo build --release --locked -p subsync-cli -p subsync-desktop
 ```
 
-Release binaries appear in `target\release\subsync-cli.exe` and
-`target\release\subsync-desktop.exe`.
+Because `build.target` is pinned, release binaries appear in
+`target\x86_64-pc-windows-gnullvm\release\subsync-cli.exe` and
+`target\x86_64-pc-windows-gnullvm\release\subsync-desktop.exe`.
 
 ## Windows MSVC Build (CI)
 
