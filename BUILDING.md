@@ -3,27 +3,43 @@
 The workspace is developed locally with the GNU toolchain (MinGW-w64) and released with the MSVC
 toolchain in GitHub Actions (`ADR-006`). No local Visual Studio Build Tools are required.
 
-## Local Setup (Windows, GNU)
+## Local Setup (Windows, gnullvm target + llvm-mingw)
+
+Local builds use the `x86_64-pc-windows-gnullvm` target, which links with LLVM/compiler-rt via
+llvm-mingw instead of MinGW's `libgcc`/`ld` and handles repository paths containing spaces.
 
 ```powershell
-scoop install mingw
 rustup-init.exe -y --profile minimal --default-host x86_64-pc-windows-gnu --component clippy,rustfmt
+rustup target add x86_64-pc-windows-gnullvm
 ```
 
-Because the repository path can contain spaces, use a separate target directory and put MinGW on
-`PATH` before building:
+Unpack llvm-mingw (for example to `C:\rust\llvm-mingw-20261215-ucrt-x86_64`) and pin the target
+and tools in the **user-level** `%USERPROFILE%\.cargo\config.toml` so it never leaks into CI:
+
+```toml
+[build]
+target = "x86_64-pc-windows-gnullvm"
+
+[target.x86_64-pc-windows-gnullvm]
+linker = "x86_64-w64-mingw32-clang"
+ar = "llvm-ar"
+```
+
+Put `llvm-mingw\bin` on `PATH` so the configured linker/archiver resolve. The active Rust host is
+GNU, so proc-macros and build scripts still link with MinGW GCC; keep `C:\mingw64\bin` ahead of
+llvm-mingw on `PATH` (otherwise host links fail with `unable to find library -lgcc_eh`). Then:
 
 ```powershell
-$env:Path = "C:\mingw64\bin;$env:Path"
-$env:CARGO_TARGET_DIR = "C:\asr-target"
+$env:Path = "C:\mingw64\bin;C:\rust\llvm-mingw-20261215-ucrt-x86_64\bin;$env:Path"
+cargo clean
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked -p subsync-cli -p subsync-desktop
 ```
 
-Release binaries appear in `C:\asr-target\release\subsync-cli.exe` and
-`C:\asr-target\release\subsync-desktop.exe`.
+Release binaries appear in `target\release\subsync-cli.exe` and
+`target\release\subsync-desktop.exe`.
 
 ## Windows MSVC Build (CI)
 
