@@ -496,15 +496,41 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = weak.clone();
             let current = VERSION.to_string();
             thread::spawn(move || {
-                let message = match updates::fetch_latest_tag() {
-                    Ok(tag) if updates::is_newer(&tag, &current) => format!(
-                        "Update available: {tag}. Downloads are manual (notify-only); use Open releases page."
+                let message = match updates::fetch_latest_release() {
+                    Ok(release) if updates::is_newer(&release.tag, &current) => format!(
+                        "Update available: {}. Use Download and install update to verify and install it.",
+                        release.tag
                     ),
                     Ok(_) => format!("You are up to date ({current})."),
                     Err(err) => format!("Could not check for updates: {err}"),
                 };
                 on_ui(&weak, move |win| win.set_update_status(message.into()));
             });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_install_update(move || {
+            let Some(win) = weak.upgrade() else { return };
+            match updates::launch_updater(VERSION) {
+                Ok(()) => {
+                    set_status(
+                        &win,
+                        StatusKind::Info,
+                        "Starting the verified installer. SubSync will restart after installation...",
+                    );
+                    push_log(
+                        &win,
+                        "The updater will download and verify the installer before replacing the application.",
+                    );
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    let text = format!("Could not start update: {err}");
+                    win.set_update_status(text.clone().into());
+                    push_log(&win, &text);
+                }
+            }
         });
     }
 
@@ -1146,25 +1172,27 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Startup update notification (notify-only, ADR-004).
+    // Startup update notification; installation remains an explicit user action.
     if initial_config.check_updates_startup {
         let weak = ui.as_weak();
         let current = VERSION.to_string();
         thread::spawn(move || {
-            if let Ok(tag) = updates::fetch_latest_tag() {
-                if updates::is_newer(&tag, &current) {
+            if let Ok(release) = updates::fetch_latest_release() {
+                if updates::is_newer(&release.tag, &current) {
                     let status_line = format!(
-                        "Update available: {tag} (notify-only; open About to view the releases page)."
+                        "Update available: {}. Open About to download and install it.",
+                        release.tag
                     );
                     on_ui(&weak, move |win| {
                         let update_line = format!(
-                            "Update available: {tag}. Downloads are manual (notify-only); use Open releases page."
+                            "Update available: {}. The installer is checksum-verified before it runs.",
+                            release.tag
                         );
                         win.set_update_status(update_line.into());
                         if !win.get_is_running() {
                             win.set_status_kind(StatusKind::Info);
                             win.set_status_text(status_line.into());
-                            push_log(win, &format!("Update available: {tag}"));
+                            push_log(win, &format!("Update available: {}", release.tag));
                         }
                     });
                 }

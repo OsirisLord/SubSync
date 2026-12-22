@@ -1,75 +1,106 @@
-# Building SubSync (Windows)
+# Building SubSync for Windows
 
-The workspace is developed locally with the `x86_64-pc-windows-gnullvm` target and llvm-mingw, and
-released with the MSVC toolchain in GitHub Actions (`ADR-006`). No local Visual Studio Build Tools
-are required.
+Windows builds use the same toolchain locally and in GitHub Actions:
+`llvm-mingw` UCRT x64 plus Rust's `x86_64-pc-windows-gnullvm` target. Visual
+Studio, MSVC Build Tools, `cl.exe`, and traditional MinGW GCC are not required
+or supported.
 
-## Local Setup (Windows, gnullvm target + llvm-mingw)
+## Local prerequisites
 
-Local builds use the `x86_64-pc-windows-gnullvm` target, which links with LLVM/compiler-rt via
-llvm-mingw instead of MinGW's `libgcc`/`ld` and handles repository paths containing spaces.
+- Windows 10/11 x64
+- Rustup with the `stable-x86_64-pc-windows-gnullvm` host toolchain, `rustfmt`,
+  and `clippy`
+- The pinned `llvm-mingw` release `20261215`
+- Inno Setup 6 only when producing an installer locally
+- `ffmpeg` and `ffprobe` on `PATH` for media files and embedded subtitles
 
-```powershell
-rustup-init.exe -y --profile minimal --default-host x86_64-pc-windows-gnu --component clippy,rustfmt
-rustup target add x86_64-pc-windows-gnullvm
-```
-
-Unpack llvm-mingw (for example to `C:\rust\llvm-mingw-20261215-ucrt-x86_64`) and pin the target
-and tools in the **user-level** `%USERPROFILE%\.cargo\config.toml` so it never leaks into CI:
-
-```toml
-[build]
-target = "x86_64-pc-windows-gnullvm"
-
-[target.x86_64-pc-windows-gnullvm]
-linker = "x86_64-w64-mingw32-clang"
-ar = "llvm-ar"
-```
-
-Put `llvm-mingw\bin` on `PATH` so the configured linker/archiver resolve. The active Rust host is
-GNU, so proc-macros and build scripts still link with MinGW GCC; keep `C:\mingw64\bin` ahead of
-llvm-mingw on `PATH` (otherwise host links fail with `unable to find library -lgcc_eh`). Then:
+Install the Rust target:
 
 ```powershell
-$env:Path = "C:\mingw64\bin;C:\rust\llvm-mingw-20261215-ucrt-x86_64\bin;$env:Path"
-cargo clean
+rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --component clippy,rustfmt
+rustup target add --toolchain stable-x86_64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
+```
+
+Download `llvm-mingw-20261215-ucrt-x86_64.zip` from the [official release],
+verify its SHA-256 against the release asset digest, and extract it to a path
+without needing administrator access, for example:
+
+```powershell
+$llvm = "C:\rust\llvm-mingw-20261215-ucrt-x86_64"
+$env:Path = "$llvm\bin;$env:Path"
+```
+
+The repository `.cargo/config.toml` selects `x86_64-w64-mingw32-clang` and
+`llvm-ar` for the gnullvm target. The gnullvm Rust host toolchain also keeps
+proc-macros and build scripts on the LLVM/clang path instead of falling back to
+a GNU or MSVC host linker. Confirm that the native tools resolve inside the
+llvm-mingw directory before building:
+
+```powershell
+Get-Command x86_64-w64-mingw32-clang.exe
+Get-Command llvm-ar.exe
+Get-Command ld.lld.exe
+```
+
+## Quality gates and local build
+
+```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --release --locked -p subsync-cli -p subsync-desktop
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings
+cargo test --workspace --target x86_64-pc-windows-gnullvm --locked
+cargo build --release --locked --target x86_64-pc-windows-gnullvm -p subsync-cli -p subsync-desktop -p subsync-updater
 ```
 
-Because `build.target` is pinned, release binaries appear in
-`target\x86_64-pc-windows-gnullvm\release\subsync-cli.exe` and
-`target\x86_64-pc-windows-gnullvm\release\subsync-desktop.exe`.
+Release binaries are written to
+`target\x86_64-pc-windows-gnullvm\release\`. The updater is
+`subsync-updater.exe`; it is bundled with both the portable ZIP and installer.
 
-## Windows MSVC Build (CI)
+## Local installer
 
-Push to a feature branch for `.github/workflows/ci.yml`, which runs formatting, Clippy, tests, and
-release builds for both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc`.
-
-To reproduce an MSVC build on a machine with Visual Studio Build Tools:
+Install Inno Setup 7, then run the following from the repository root after a
+release build. `THIRD_PARTY_LICENSES` should be regenerated first when the
+dependency graph changes:
 
 ```powershell
-cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings
-cargo test --workspace --target x86_64-pc-windows-msvc --locked
-cargo build --release --locked -p subsync-cli -p subsync-desktop --target x86_64-pc-windows-msvc
+cargo install --locked --features cli cargo-about
+cargo about generate about.hbs -o THIRD_PARTY_LICENSES
+& "C:\Program Files\Inno Setup 7\ISCC.exe" `
+  "/DMyAppVersion=0.1.0" packaging\windows\installer\subsync.iss
 ```
 
-## Packaging (Release Tags)
+The installer is written to `dist\SubSync-0.1.0-windows-x64-setup.exe`.
 
-`.github/workflows/release-rust.yml` triggers on tags matching the workspace version (`v0.1.0`):
+## GitHub Actions
 
-1. Verifies the tag matches the version in `Cargo.toml`.
-2. Runs the quality gates and builds MSVC release binaries.
-3. Generates `THIRD_PARTY_LICENSES` with `cargo-about`.
-4. Packages the portable ZIP (`dist/SubSync-<tag>-windows-x64-portable.zip`) containing
-   both executables and license files.
-5. Builds the Inno Setup installer (`packaging/windows/installer/subsync.iss`) to
-   `dist/SubSync-<version>-windows-x64-setup.exe`.
-6. Writes `.sha256` checksum files and uploads a draft GitHub release.
+- `ci.yml` runs formatting, Clippy, tests, a verbose gnullvm release build,
+  compiler/linker verification, and binary smoke tests on pushes, pull
+  requests, tags, and manual runs.
+- A `vMAJOR.MINOR.PATCH` tag must match `[workspace.package].version` in
+  `Cargo.toml`. A matching tag builds the installer and portable ZIP, creates
+  SHA-256 files, generates WinGet manifests, and publishes a non-draft GitHub
+  Release with release notes.
+- `docker.yml` builds both Dockerfiles on GitHub-hosted Linux runners. Docker
+  is not required for ordinary Windows development.
 
-## Disk Usage Tips
+The Windows workflow fails if the verbose Cargo build log shows GCC or MSVC
+compiler/linker invocation. It also verifies the pinned llvm-mingw archive
+before use. No secret is required for normal CI; GitHub's `GITHUB_TOKEN` is
+used only by the tag-only publish job with `contents: write` permission.
 
-- `Cargo.toml` sets `debug = "line-tables-only"` under `[profile.dev]` to shrink `target/`.
-- Keep `CARGO_TARGET_DIR` on a drive with enough free space.
+## Docker verification
+
+Docker is optional. To reproduce the remote validation on a machine that
+already has Docker installed:
+
+```powershell
+docker build --file Dockerfile --tag subsync-desktop:local .
+docker build --file Dockerfile.cli --tag subsync-cli:local .
+docker compose up --build -d
+```
+
+The desktop image exposes noVNC at `http://localhost:6080`; the CLI image can
+be run with `docker compose run --rm subsync-cli --help`. Docker is never
+installed by the project or required by the Windows installer.
+
+[official release]: https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215

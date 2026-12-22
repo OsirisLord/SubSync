@@ -1,0 +1,5 @@
+# The only supported Windows target for local and release builds.
+# Keep the executable names on PATH so paths containing spaces continue to work.
+[target.x86_64-pc-windows-gnullvm]
+linker = "x86_64-w64-mingw32-clang"
+ar = "llvm-ar"

@@ -1,71 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 SubSync Contributors
-// Provenance: original — notify-only GitHub release version check (ADR-004)
+// Provenance: original — desktop integration for the checksum-verified updater
 
-//! Notify-only update checks against the `SubSync` GitHub Releases API.
-//!
-//! Uses the Windows system `curl.exe` so the desktop binary keeps its
-//! pure-Rust dependency set and never downloads or installs anything itself
-//! (ADR-004: notify-only updates).
+//! Update checks and the hand-off to the standalone Rust updater.
 
-/// GitHub "latest release" API endpoint for the `SubSync` repository.
-pub const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/OsirisLord/SubSync/releases/latest";
+pub use subsync_updater::{fetch_latest_release, is_newer, RELEASES_PAGE_URL};
 
-/// GitHub releases page opened in the default browser.
-pub const RELEASES_PAGE_URL: &str = "https://github.com/OsirisLord/SubSync/releases/latest";
-
-/// Fetch the latest release tag (for example `v0.2.0`) using system `curl.exe`.
-pub fn fetch_latest_tag() -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        let mut cmd = subsync_platform::silent_command("curl");
-        cmd.args([
-            "-fsSL",
-            "--max-time",
-            "6",
-            "-H",
-            "User-Agent: SubSync",
-            RELEASES_API_URL,
-        ]);
-        let output = cmd
-            .output()
-            .map_err(|err| format!("could not start curl: {err}"))?;
-        if !output.status.success() {
-            return Err("no published release found or network unavailable".into());
-        }
-        let body = String::from_utf8_lossy(&output.stdout);
-        let value: serde_json::Value =
-            serde_json::from_str(&body).map_err(|err| format!("invalid update response: {err}"))?;
-        let tag = value
-            .get("tag_name")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "update response is missing tag_name".to_string())?;
-        Ok(tag.trim().to_string())
-    }
+/// Start the adjacent updater and return immediately. The desktop process
+/// exits after this succeeds so the installer can replace locked binaries.
+pub fn launch_updater(current_version: &str) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        Err("update checks are only enabled on Windows for now".into())
+        let _ = current_version;
+        return Err("automatic installation is only supported on Windows".into());
     }
-}
 
-/// Parse up to three numeric version components, ignoring a leading `v`/`V`
-/// and any pre-release/build suffix after `-` or `+`.
-fn parse_version(raw: &str) -> [u64; 3] {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next().unwrap_or("");
-    let mut parts = [0u64; 3];
-    for (slot, token) in parts.iter_mut().zip(core.split('.')) {
-        let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
-        *slot = digits.parse().unwrap_or(0);
+    #[cfg(windows)]
+    {
+        let app_exe = std::env::current_exe()
+            .map_err(|err| format!("could not locate application: {err}"))?;
+        let updater = app_exe
+            .parent()
+            .ok_or_else(|| "application has no installation directory".to_string())?
+            .join("subsync-updater.exe");
+        if !updater.is_file() {
+            return Err(format!("updater binary is missing: {}", updater.display()));
+        }
+        subsync_platform::silent_command(updater)
+            .args(["install", "--current-version", current_version, "--app-exe"])
+            .arg(app_exe)
+            .spawn()
+            .map_err(|err| format!("could not start updater: {err}"))?;
+        Ok(())
     }
-    parts
-}
-
-/// Return true when `remote` is a newer semantic version than `current`.
-#[must_use]
-pub fn is_newer(remote: &str, current: &str) -> bool {
-    parse_version(remote) > parse_version(current)
 }
 
 #[cfg(test)]

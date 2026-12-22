@@ -38,6 +38,8 @@ component TabButton inherits Rectangle {
     background: root.selected ? Palette.alternate-background : transparent;
     border-width: root.selected ? 1px : 0px;
     border-color: Palette.border;
+    accessible-role: button;
+    accessible-label: root.label;
 
     Text {
         text: root.label;
@@ -55,13 +57,43 @@ component TabButton inherits Rectangle {
     }
 }
 
+component StatusPill inherits Rectangle {
+    in property <string> label;
+    in property <color> tone;
+
+    width: 82px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: root.tone;
+    background: root.tone.transparentize(0.82);
+
+    Text {
+        text: root.label;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: root.tone;
+    }
+}
+
 component PathPicker inherits HorizontalBox {
     in-out property <string> text;
+    in property <string> label: "";
     in property <string> placeholder;
     in property <bool> interactive: true;
     callback browse();
 
     spacing: 8px;
+
+    if root.label != "" : Text {
+        text: root.label;
+        width: 130px;
+        vertical-alignment: center;
+        color: Palette.foreground;
+        font-weight: 600;
+    }
 
     LineEdit {
         placeholder-text: root.placeholder;
@@ -69,17 +101,20 @@ component PathPicker inherits HorizontalBox {
         read-only: true;
         enabled: root.interactive;
         horizontal-stretch: 1;
+        accessible-label: root.label == "" ? root.placeholder : root.label;
     }
     Button {
         text: "Browse...";
         enabled: root.interactive;
         min-height: 36px;
+        accessible-label: "Browse for " + (root.label == "" ? root.placeholder : root.label);
         clicked => { root.browse(); }
     }
 }
 
 export component MainWindow inherits Window {
     title: "SubSync";
+    background: Palette.background;
     preferred-width: 780px;
     preferred-height: 720px;
     min-width: 640px;
@@ -189,6 +224,7 @@ export component MainWindow inherits Window {
     callback settings-changed();
     callback open-releases();
     callback check-updates();
+    callback install-update();
 
     // Keep std-widgets and custom surfaces in the same color scheme.
     init => {
@@ -230,18 +266,49 @@ export component MainWindow inherits Window {
             padding: 16px;
             spacing: 12px;
 
-            // Header
+            // Header: brand, current state, and global actions.
             HorizontalBox {
-                spacing: 8px;
-                Text {
-                    text: "SubSync";
-                    font-size: 1.35rem;
-                    font-weight: 700;
-                    vertical-alignment: center;
+                spacing: 10px;
+                Rectangle {
+                    width: 42px;
+                    height: 42px;
+                    border-radius: 12px;
+                    background: #4F7CFF;
+                    Text {
+                        text: "S";
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: 1.35rem;
+                        font-weight: 800;
+                        color: white;
+                    }
+                }
+                VerticalBox {
                     horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text {
+                        text: "SubSync";
+                        font-size: 1.25rem;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Subtitle synchronization, made simple";
+                        font-size: 0.72rem;
+                        color: root.secondary-text;
+                    }
+                }
+                StatusPill {
+                    label: root.is-running ? "Working" : "Ready";
+                    tone: root.is-running ? #4F7CFF : #49A878;
+                }
+                Text {
+                    text: "v" + root.version-text;
+                    vertical-alignment: center;
+                    color: root.secondary-text;
+                    font-size: 0.72rem;
                 }
                 Button {
-                    text: root.dark-theme ? "Light theme" : "Dark theme";
+                    text: root.dark-theme ? "Light mode" : "Dark mode";
                     min-height: 36px;
                     clicked => { root.toggle-theme(); }
                 }
@@ -300,21 +367,29 @@ export component MainWindow inherits Window {
                         VerticalBox {
                             padding: 14px;
                             spacing: 10px;
-                            Text { text: "Automatic sync"; font-weight: 600; }
+                            Text { text: "Automatic sync"; font-size: 1.05rem; font-weight: 700; }
+                            Text {
+                                text: "Match a subtitle to a video, audio track, or another subtitle file.";
+                                color: root.secondary-text;
+                                font-size: 0.78rem;
+                                wrap: word-wrap;
+                            }
                             PathPicker {
                                 text: root.reference-path;
+                                label: "Reference";
                                 placeholder: "Reference (video, audio, or reference subtitle)";
                                 interactive: !root.is-running;
                                 browse => { root.pick-reference(); }
                             }
                             PathPicker {
                                 text: root.subtitle-path;
+                                label: "Subtitle";
                                 placeholder: "Subtitle file to synchronize (.srt, .ass, .vtt, .sub, .ttml)";
                                 interactive: !root.is-running;
                                 browse => { root.pick-subtitle(); }
                             }
                             Text {
-                                text: "Output location, engine, encoding, and naming follow the settings.";
+                                text: "Output location, engine, encoding, and naming follow Settings.";
                                 font-size: 0.75rem;
                                 color: root.secondary-text;
                                 wrap: word-wrap;
@@ -360,9 +435,16 @@ export component MainWindow inherits Window {
                         VerticalBox {
                             padding: 14px;
                             spacing: 10px;
-                            Text { text: "Manual shift"; font-weight: 600; }
+                            Text { text: "Manual shift"; font-size: 1.05rem; font-weight: 700; }
+                            Text {
+                                text: "Move subtitle timing forward or backward without changing its content.";
+                                color: root.secondary-text;
+                                font-size: 0.78rem;
+                                wrap: word-wrap;
+                            }
                             PathPicker {
                                 text: root.shift-subtitle-path;
+                                label: "Subtitle";
                                 placeholder: "Subtitle file to shift";
                                 interactive: !root.is-running;
                                 browse => { root.pick-shift-subtitle(); }
@@ -409,6 +491,7 @@ export component MainWindow inherits Window {
                             }
                             if root.manual-save-mode == "Destination folder" : PathPicker {
                                 text: root.manual-destination-folder;
+                                label: "Destination";
                                 placeholder: "Destination folder";
                                 interactive: !root.is-running;
                                 browse => { root.pick-manual-destination-folder(); }
@@ -448,9 +531,16 @@ export component MainWindow inherits Window {
                         VerticalBox {
                             padding: 14px;
                             spacing: 10px;
-                            Text { text: "Convert to SRT"; font-weight: 600; }
+                            Text { text: "Convert to SRT"; font-size: 1.05rem; font-weight: 700; }
+                            Text {
+                                text: "Create a widely compatible SRT copy while keeping the original file unchanged.";
+                                color: root.secondary-text;
+                                font-size: 0.78rem;
+                                wrap: word-wrap;
+                            }
                             PathPicker {
                                 text: root.convert-subtitle-path;
+                                label: "Subtitle";
                                 placeholder: "Subtitle file to convert (.vtt, .ass, .ssa, .sub, .ttml, ...)";
                                 interactive: !root.is-running;
                                 browse => { root.pick-convert-subtitle(); }
@@ -495,6 +585,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         PathPicker {
                             text: root.batch-folder;
+                            label: "Folder";
                             placeholder: "Single folder with videos and subtitles";
                             interactive: !root.is-running;
                             browse => { root.pick-batch-folder(); }
@@ -506,18 +597,21 @@ export component MainWindow inherits Window {
                         }
                         PathPicker {
                             text: root.batch-video-dir;
+                            label: "Videos";
                             placeholder: "Video folder";
                             interactive: !root.is-running;
                             browse => { root.pick-batch-video-dir(); }
                         }
                         PathPicker {
                             text: root.batch-subtitle-dir;
+                            label: "Subtitles";
                             placeholder: "Subtitle folder";
                             interactive: !root.is-running;
                             browse => { root.pick-batch-subtitle-dir(); }
                         }
                         PathPicker {
                             text: root.batch-output-dir;
+                            label: "Output";
                             placeholder: "Output folder (optional)";
                             interactive: !root.is-running;
                             browse => { root.pick-batch-output-dir(); }
@@ -678,6 +772,10 @@ export component MainWindow inherits Window {
             }
             HorizontalBox {
                 spacing: 8px;
+                StatusPill {
+                    label: root.is-running ? "Running" : "Idle";
+                    tone: root.is-running ? #4F7CFF : root.status-color;
+                }
                 Button {
                     text: root.show-log ? "Hide log" : "Show log";
                     min-height: 36px;
@@ -963,7 +1061,7 @@ export component MainWindow inherits Window {
                         color: root.secondary-text;
                     }
                     Text {
-                        text: "Update checks are notify-only: no download or installation is performed automatically.";
+                        text: "Updates use the stable GitHub release, verify its SHA-256 checksum, then run the bundled installer. Installation is always started explicitly.";
                         wrap: word-wrap;
                         font-size: 0.8rem;
                         color: root.secondary-text;
@@ -979,6 +1077,11 @@ export component MainWindow inherits Window {
                             text: "Open releases page";
                             min-height: 44px;
                             clicked => { root.open-releases(); }
+                        }
+                        Button {
+                            text: "Download and install update";
+                            min-height: 44px;
+                            clicked => { root.install-update(); }
                         }
                     }
                     if root.update-status != "" : Text {

@@ -88,7 +88,7 @@ pub struct AppConfig {
     /// Prefix manually shifted filenames with `+Nms_` / `-Nms_`.
     #[serde(rename = "add_ms_prefix_to_filename")]
     pub add_ms_prefix: bool,
-    /// Check for updates at startup (notify-only, ADR-004).
+    /// Check for stable updates at startup; installation always requires an explicit user action.
     #[serde(rename = "check_updates_startup")]
     pub check_updates_startup: bool,
     /// Keep converted temporary substitution files.

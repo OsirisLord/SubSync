@@ -14,7 +14,7 @@ The upstream AutoSubSync desktop application is written in Python with PyQt6. A 
 4. Keep all work off the UI thread: synchronization runs on `std::thread` with `std::sync::mpsc` progress events delivered through `slint::invoke_from_event_loop`. Do not add `tokio`.
 5. Share all domain logic (pairing, subtitle conversion/shifting, encoding, config, engines, synchronization) through the workspace crates rather than duplicating it in UI code.
 6. Persist user settings in the same JSON configuration file as the CLI (`AppConfig`), so CLI and GUI stay consistent.
-7. Ship the desktop UI as part of the Windows MSVC release (portable ZIP and Inno Setup installer) alongside `subsync-cli`.
+7. Ship the desktop UI as part of the Windows llvm-mingw release (portable ZIP and Inno Setup installer) alongside `subsync-cli` and the standalone updater.
 
 ## Consequences
 - No local Visual Studio or Qt SDK is needed to build the desktop binary.

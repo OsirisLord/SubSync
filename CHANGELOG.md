@@ -8,4 +8,4 @@
 - Pure-Rust millisecond shifting & SRT conversion for SRT, VTT (short & long), MicroDVD `.sub` (fps header), ASS/SSA (skipping Comments & override tags), TTML/DFXP (clock, ms, ticks), and SBV.
 - Stage 1 `alass` adapter and Stage 2 original pure-Rust `ffsubsync`-style engine (`rustfft` cross-correlation, framerate ratio search, energy VAD baseline, confidence / needs-review gating).
 - Headless `subsync-cli` binary (`sync`, `shift`, `convert`, `pair`, `engines`, `--json`).
-- `NOTICE`, SPDX provenance headers across `crates/engines/*` & new crates, ADR-001 through ADR-006, SHA-pinned CI workflow for both GNU and MSVC targets.
+- `NOTICE`, SPDX provenance headers across `crates/engines/*` and new crates, ADR-001 through ADR-006, SHA-pinned llvm-mingw CI, the checksum-verified Rust updater, Inno Setup packaging, and generated WinGet manifests.

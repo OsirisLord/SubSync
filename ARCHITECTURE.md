@@ -18,6 +18,6 @@ crates/core               -> Domain types, errors, filename pairing, partial SHA
 - **ADR-001:** Native Rust GUI Framework (Slint, default `femtovg` / `software`, no Skia).
 - **ADR-002:** Staged Native Rust Engines (`alass` → native `ffsubsync`-style `rustfft` → conditional `subsync` → optional `lapse` + Whisper).
 - **ADR-003:** Encoding detection with override & configurable UTF-8 BOM.
-- **ADR-004:** Windows packaging (portable ZIP + Inno Setup) & notify-only updates.
+- **ADR-004:** Windows packaging (portable ZIP + Inno Setup) & checksum-verified updates.
 - **ADR-005:** Licensing, provenance & ownership (`GPL-3.0-or-later`, SPDX headers, `NOTICE`, `THIRD_PARTY_LICENSES`).
-- **ADR-006:** GNU-local / MSVC-in-CI toolchain (no local Visual Studio Build Tools).
+- **ADR-006:** One llvm-mingw UCRT toolchain for local and CI Windows builds.

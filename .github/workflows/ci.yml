@@ -1,82 +1,105 @@
-name: Rust CI (Windows GNU & MSVC)
+name: Windows CI and Release
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main, "feat/**", "fix/**"]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  LLVM_MINGW_VERSION: "20261215"
+  LLVM_MINGW_SHA256: "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
 
 jobs:
   windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: windows-latest
-            target: x86_64-pc-windows-gnu
-
-    runs-on: ${{ matrix.os }}
-
+    name: Windows / llvm-mingw / x86_64-pc-windows-gnullvm
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnullvm
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Install MinGW-w64 (GNU target)
-        if: matrix.target == 'x86_64-pc-windows-gnu'
-        shell: pwsh
-        run: |
-          choco install mingw -y --no-progress
-          $gcc = Get-ChildItem C:\ProgramData\mingw64 -Recurse -Filter gcc.exe -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-          if (-not $gcc) {
-            throw "gcc.exe not found after mingw install"
-          }
-          Write-Host "Using MinGW at $($gcc.Directory.FullName)"
-          $gcc.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Install Rust toolchain
+      - name: Install Rust gnullvm host toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+          toolchain: stable-x86_64-pc-windows-gnullvm
+          targets: x86_64-pc-windows-gnullvm
           components: rustfmt, clippy
+
+      - name: Install and verify pinned llvm-mingw
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64.zip"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $env:LLVM_MINGW_SHA256) {
+            throw "llvm-mingw checksum mismatch. Expected $env:LLVM_MINGW_SHA256, got $actual"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP "llvm-mingw"
+          if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $toolRoot = Get-ChildItem -LiteralPath $extract -Directory | Select-Object -First 1
+          if (-not $toolRoot) { throw "llvm-mingw archive did not contain a toolchain directory" }
+          $bin = Join-Path $toolRoot.FullName "bin"
+          foreach ($tool in @("x86_64-w64-mingw32-clang.exe", "x86_64-w64-mingw32-clang++.exe", "llvm-ar.exe", "ld.lld.exe")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $tool))) { throw "Missing llvm-mingw tool: $tool" }
+          }
+          $env:Path = "$bin;$env:Path"
+          "LLVM_MINGW_HOME=$($toolRoot.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AR_x86_64_pc_windows_gnullvm=llvm-ar" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $bin "x86_64-w64-mingw32-clang.exe") --version
+          & (Join-Path $bin "ld.lld.exe") --version
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings
 
-      - name: Run tests
-        run: cargo test --workspace --target ${{ matrix.target }} --locked
+      - name: Run Rust tests
+        run: cargo test --workspace --target x86_64-pc-windows-gnullvm --locked
 
-      - name: Build release binaries
-        run: cargo build --release --locked -p subsync-cli -p subsync-desktop --target ${{ matrix.target }}
-
-      - name: Smoke-test CLI binary (Windows)
+      - name: Build release binaries and record toolchain
         shell: pwsh
         run: |
-          & "target/${{ matrix.target }}/release/subsync-cli.exe" --version
-          & "target/${{ matrix.target }}/release/subsync-cli.exe" engines --json
+          $log = & cargo build --release --verbose --locked --target x86_64-pc-windows-gnullvm -p subsync-cli -p subsync-desktop -p subsync-updater 2>&1
+          $code = $LASTEXITCODE
+          $log | Tee-Object -FilePath build-verbose.log
+          if ($code -ne 0) { throw "Cargo release build failed with exit code $code" }
+          $forbidden = Select-String -Path build-verbose.log -Pattern '(?i)(^|[\\/ ])(gcc|g\+\+|cl|link)(\.exe)?([ \"\\/]|$)'
+          if ($forbidden) {
+            $forbidden | ForEach-Object { Write-Error $_.Line }
+            throw "A forbidden GCC/MSVC compiler or linker was invoked"
+          }
+          $clang = (Get-Command x86_64-w64-mingw32-clang.exe -ErrorAction Stop).Source
+          $lld = (Get-Command ld.lld.exe -ErrorAction Stop).Source
+          if ($clang -notlike "*$env:LLVM_MINGW_VERSION*") { throw "Unexpected clang path: $clang" }
+          if ($lld -notlike "*$env:LLVM_MINGW_VERSION*") { throw "Unexpected LLD path: $lld" }
+          Write-Host "Verified linker: $clang"
+          Write-Host "Verified LLD: $lld"
 
-  license-audit:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
+      - name: Smoke-test CLI and updater
+        shell: pwsh
+        run: |
+          & "target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "CLI version smoke test failed" }
+          & "target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe" engines --json
+          if ($LASTEXITCODE -ne 0) { throw "CLI engines smoke test failed" }
+          & "target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "Updater version smoke test failed" }
 
       - name: Generate third-party license bundle
         shell: pwsh
@@ -86,3 +109,75 @@ jobs:
           if (-not (Test-Path THIRD_PARTY_LICENSES) -or (Get-Item THIRD_PARTY_LICENSES).Length -eq 0) {
             throw "THIRD_PARTY_LICENSES was not generated"
           }
+
+      - name: Package Windows artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.Substring(1)
+          $manifest = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if ($version -ne $manifest.Matches[0].Groups[1].Value) { throw "Tag $tag does not match Cargo.toml version" }
+          if (Test-Path dist) { Remove-Item -LiteralPath dist -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
+          Copy-Item target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe, target/x86_64-pc-windows-gnullvm/release/subsync-desktop.exe, target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe -Destination dist/portable
+          Copy-Item LICENSE, NOTICE, THIRD_PARTY_LICENSES -Destination dist/portable
+          $portable = "dist/SubSync-$tag-windows-x64-portable.zip"
+          Compress-Archive -Path dist/portable/* -DestinationPath $portable -Force
+          choco install innosetup -y --no-progress
+          $iscc = @(
+            "C:\Program Files\Inno Setup 7\ISCC.exe",
+            "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe was not installed" }
+          & $iscc "/DMyAppVersion=$version" "packaging\windows\installer\subsync.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          $installer = Join-Path dist "SubSync-$version-windows-x64-setup.exe"
+          if (-not (Test-Path -LiteralPath $installer)) { throw "Installer was not generated: $installer" }
+          foreach ($file in Get-ChildItem dist -File | Where-Object { $_.Extension -in '.zip', '.exe' }) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)" | Set-Content -LiteralPath "$($file.FullName).sha256" -Encoding ascii
+          }
+          & packaging/winget/New-Manifest.ps1 -Version $version -InstallerUrl "https://github.com/OsirisLord/SubSync/releases/download/$tag/SubSync-$version-windows-x64-setup.exe" -InstallerSha256 ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash) -OutputDirectory dist/winget
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget validate --manifest dist/winget
+            if ($LASTEXITCODE -ne 0) { throw "WinGet manifest validation failed" }
+          } else {
+            Write-Warning "winget.exe is not available on this runner; generator schema checks were still run"
+          }
+
+      - name: Upload build artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-release
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-release
+          path: dist
+
+      - name: Publish release and artifacts
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v2.2.2
+        with:
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.sha256
+            dist/winget/*.yaml

@@ -16,6 +16,7 @@ subsync-engines.workspace = true
 subsync-jobs.workspace = true
 subsync-platform.workspace = true
 subsync-synchronization.workspace = true
+subsync-updater.workspace = true
 serde_json.workspace = true
 slint = { version = "1.9", default-features = false, features = [
     "std",

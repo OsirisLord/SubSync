@@ -348,6 +348,13 @@ pub fn convert_audio_to_mp4_cancellable(
     target_path: &Path,
     cancel: &AtomicBool,
 ) -> Result<Option<PathBuf>, MediaError> {
+    // Cancellation is a valid no-op and must be handled before discovering
+    // optional tools. This keeps cancellation deterministic on machines where
+    // ffmpeg is not installed (including CI and a fresh portable install).
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(target_path);
+        return Ok(None);
+    }
     let ffmpeg = find_on_path("ffmpeg").ok_or_else(|| MediaError::ToolMissing("ffmpeg".into()))?;
     let attempts: [&[&str]; 2] = [&["-c:a", "copy"], &["-c:a", "aac", "-b:a", "192k"]];
     let mut last_error = String::from("ffmpeg produced no output");

@@ -11,6 +11,7 @@ members = [
     "crates/jobs",
     "apps/cli",
     "apps/desktop",
+    "apps/updater",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ subsync-media = { path = "crates/media" }
 subsync-engines = { path = "crates/engines" }
 subsync-synchronization = { path = "crates/synchronization" }
 subsync-jobs = { path = "crates/jobs" }
+subsync-updater = { path = "apps/updater" }
 
 # Pure-Rust core dependencies (avoid unnecessary C/C++ builds locally)
 thiserror = "2"
