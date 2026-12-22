@@ -11,7 +11,7 @@ or supported.
 - Rustup with the `stable-x86_64-pc-windows-gnullvm` host toolchain, `rustfmt`,
   and `clippy`
 - The pinned `llvm-mingw` release `20261215`
-- Inno Setup 6 only when producing an installer locally
+- Inno Setup 7 only when producing an installer locally
 - `ffmpeg` and `ffprobe` on `PATH` for media files and embedded subtitles
 
 Install the Rust target:

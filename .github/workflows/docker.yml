@@ -22,3 +22,22 @@ jobs:
 
       - name: Build CLI image
         run: docker build --file Dockerfile.cli --tag subsync-cli:ci .
+
+      - name: Smoke-test CLI image
+        run: |
+          docker run --rm subsync-cli:ci --version
+          docker run --rm subsync-cli:ci engines --json
+
+      - name: Smoke-test desktop runtime
+        run: |
+          docker run --detach --name subsync-desktop-ci --publish 6080:6080 subsync-desktop:ci
+          trap 'docker logs subsync-desktop-ci || true; docker rm --force subsync-desktop-ci || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:6080/ > /dev/null; then
+              echo "noVNC endpoint is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "noVNC endpoint did not become ready"
+          exit 1

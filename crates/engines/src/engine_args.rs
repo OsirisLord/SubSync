@@ -963,10 +963,12 @@ mod tests {
             ..FfsubsyncOptions::default()
         };
         let built = build_ffsubsync_args(&opts, &[]);
-        assert!(built
-            .args
-            .windows(2)
-            .any(|w| w == ["--reference-stream", "a:0"]));
+        assert!(
+            built
+                .args
+                .windows(2)
+                .any(|w| w == ["--reference-stream", "a:0"])
+        );
     }
 
     #[test]

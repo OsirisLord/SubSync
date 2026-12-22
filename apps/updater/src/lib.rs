@@ -315,12 +315,11 @@ fn is_semver_tag(raw: &str) -> bool {
         return false;
     };
     let mut parts = version.split('.');
-    let valid = (0..3).all(|_| {
+    (0..3).all(|_| {
         parts
             .next()
             .is_some_and(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
-    }) && parts.next().is_none();
-    valid
+    }) && parts.next().is_none()
 }
 
 fn normalized_version_without_recursion(raw: &str) -> Option<&str> {

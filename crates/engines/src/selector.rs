@@ -241,9 +241,10 @@ mod tests {
         let list: [&dyn SyncEngine; 2] = [&missing, &ffs];
         let plan = select_engines(&list, ReferenceKind::Video, Some(EngineId::Alass));
         assert!(plan.order.is_empty());
-        assert!(plan
-            .rationale
-            .starts_with("No executable found for alass on"));
+        assert!(
+            plan.rationale
+                .starts_with("No executable found for alass on")
+        );
         assert!(!plan.override_dropped);
 
         // A compatible override is honored (still followed by the fallback

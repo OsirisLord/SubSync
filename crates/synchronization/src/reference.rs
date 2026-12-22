@@ -10,10 +10,10 @@ use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use subsync_core::{pick_unique_path_reserved, ProgressEvent, ReferenceKind, SubtitleFormat};
+use subsync_core::{ProgressEvent, ReferenceKind, SubtitleFormat, pick_unique_path_reserved};
 use subsync_media::{
-    codec_to_extension, extract_pgs_cue_timings, extract_subtitle_stream, format_srt_timestamp,
-    probe_subtitles_cancellable, EmbeddedSubtitleStream,
+    EmbeddedSubtitleStream, codec_to_extension, extract_pgs_cue_timings, extract_subtitle_stream,
+    format_srt_timestamp, probe_subtitles_cancellable,
 };
 use subsync_subtitle::convert::parse_cues;
 use subsync_subtitle::encoding::decode_bytes;

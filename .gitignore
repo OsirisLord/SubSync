@@ -23,7 +23,7 @@ uv.lock
 # VS Code settings
 .vscode/
 
-# AutoSubSync
+# Release and compatibility data
 *AppImage*
 *.deb
 *config.json

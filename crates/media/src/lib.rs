@@ -251,17 +251,17 @@ pub fn accumulate_pgs_packet(
         results.push((pts, pts + dur));
         *current_start = None;
     } else if size > 50 {
-        if let Some(start) = *current_start {
-            if pts > start {
-                results.push((start, pts.min(start + 7.0)));
-            }
+        if let Some(start) = *current_start
+            && pts > start
+        {
+            results.push((start, pts.min(start + 7.0)));
         }
         *current_start = Some(pts);
-    } else if let Some(start) = *current_start {
-        if pts > start {
-            results.push((start, pts));
-            *current_start = None;
-        }
+    } else if let Some(start) = *current_start
+        && pts > start
+    {
+        results.push((start, pts));
+        *current_start = None;
     }
     Some(pts)
 }

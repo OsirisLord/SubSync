@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use subsync_platform::silent_command;
 use subsync_updater::{
-    acquire_update_lock, download_verified_installer, fetch_latest_release, is_newer,
-    release_update_lock, RELEASES_PAGE_URL,
+    RELEASES_PAGE_URL, acquire_update_lock, download_verified_installer, fetch_latest_release,
+    is_newer, release_update_lock,
 };
 
 fn main() {

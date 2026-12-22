@@ -12,12 +12,12 @@ pub mod traits;
 
 pub use alass::AlassEngine;
 pub use engine_args::{
-    build_alass_args, build_ffsubsync_args, is_flag_in_extra, split_extra_tokens, AlassOptions,
-    BuiltArgs, FfsubsyncOptions,
+    AlassOptions, BuiltArgs, FfsubsyncOptions, build_alass_args, build_ffsubsync_args,
+    is_flag_in_extra, split_extra_tokens,
 };
 pub use ffsubsync_native::{
-    compute_energy_vad, cross_correlate_offset_bins, rasterize_cues, search_best_offset_and_ratio,
-    NativeFfsubsyncEngine, SignalMatch,
+    NativeFfsubsyncEngine, SignalMatch, compute_energy_vad, cross_correlate_offset_bins,
+    rasterize_cues, search_best_offset_and_ratio,
 };
-pub use selector::{select_engines, SelectionPlan};
+pub use selector::{SelectionPlan, select_engines};
 pub use traits::{EngineCapabilities, EngineError, EngineInfo, SyncEngine, SyncRequest};

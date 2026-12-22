@@ -4,22 +4,22 @@
 
 //! Headless CLI (`subsync-cli`) reusing the pure-Rust core crates with `--json` output support.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use subsync_config::{
-    effective_raw_config, load_raw_config, parse_config_value, save_raw_config, AppConfig,
-    ConfigError, DedupStore,
+    AppConfig, ConfigError, DedupStore, effective_raw_config, load_raw_config, parse_config_value,
+    save_raw_config,
 };
 use subsync_core::{
-    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths, EngineId,
-    OutputEncoding, PartialFileHash, SaveMode, SyncOutcome, SyncStatus,
+    EngineId, OutputEncoding, PartialFileHash, SaveMode, SyncOutcome, SyncStatus,
+    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths,
 };
 use subsync_jobs::{
-    configured_engine, convert_file, execute_sync, shift_file, SyncJobOptions, TextJobOptions,
+    SyncJobOptions, TextJobOptions, configured_engine, convert_file, execute_sync, shift_file,
 };
 use subsync_synchronization::default_engines;
 

@@ -63,6 +63,8 @@ RUN chmod +x /start.sh && \
 
 COPY --from=builder /src/target/release/subsync-desktop /usr/local/bin/subsync-desktop
 COPY --from=builder /src/target/release/subsync-cli /usr/local/bin/subsync-cli
+RUN mkdir -p /usr/local/bin/resources/alass-bin
+COPY resources/alass-bin/alass-linux64 /usr/local/bin/resources/alass-bin/alass-linux64
 
 RUN useradd -ms /bin/bash subsync && \
     mkdir -p /data /home/subsync/Desktop && \

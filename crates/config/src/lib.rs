@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use subsync_core::{OutputEncoding, PartialFileHash, SaveMode};
 use subsync_platform::{
-    atomic_write, default_config_dir, legacy_default_config_dirs, portable_data_dir,
-    resolve_config_dir, PlatformError,
+    PlatformError, atomic_write, default_config_dir, legacy_default_config_dirs, portable_data_dir,
+    resolve_config_dir,
 };
 use thiserror::Error;
 
@@ -439,10 +439,10 @@ pub fn parse_config_value(raw: &str) -> Value {
     if let Ok(i) = trimmed.parse::<i64>() {
         return Value::from(i);
     }
-    if let Ok(f) = trimmed.parse::<f64>() {
-        if let Some(num) = serde_json::Number::from_f64(f) {
-            return Value::Number(num);
-        }
+    if let Ok(f) = trimmed.parse::<f64>()
+        && let Some(num) = serde_json::Number::from_f64(f)
+    {
+        return Value::Number(num);
     }
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
         return value;
@@ -514,10 +514,10 @@ impl DedupStore {
         if self.entries.contains_key(&hash.sha256_hex) {
             return Ok(());
         }
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let mut line = serde_json::to_string(&entry)?;
         line.push('\n');

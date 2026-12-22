@@ -7,7 +7,6 @@ target/
 dist/
 packaging/
 docs/
-images/
 tests/
 __pycache__/
 *.pyc

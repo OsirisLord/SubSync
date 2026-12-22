@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/core",
     "crates/subtitle",
@@ -16,7 +16,7 @@ members = [
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/OsirisLord/SubSync"
 
@@ -81,6 +81,9 @@ must_use_candidate = "allow"
 too_many_lines = "allow"
 # `assert!(v.is_empty())` reads better than `assert_eq!(v, [] as [T; 0])`.
 assert_is_empty = "allow"
+# Some compatibility and argument-building branches read more clearly as
+# nested guards; do not force mechanical let-chain rewrites across them.
+collapsible_if = "allow"
 
 [profile.dev]
 debug = "line-tables-only"

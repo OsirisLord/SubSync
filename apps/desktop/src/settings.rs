@@ -156,6 +156,8 @@ pub struct SettingsForm {
     pub manual_save_mode: String,
     pub manual_destination_folder: String,
     pub add_ms_prefix: bool,
+    pub check_updates_startup: bool,
+    pub sync_extracted_tracks_against_audio: bool,
     pub always_on_top: bool,
     pub dark_theme: bool,
     pub remember_changes: bool,
@@ -187,6 +189,8 @@ impl SettingsForm {
             manual_save_mode: manual_save_mode_label(cfg.manual_save_mode).to_string(),
             manual_destination_folder: cfg.manual_destination_folder.clone().unwrap_or_default(),
             add_ms_prefix: cfg.add_ms_prefix,
+            check_updates_startup: cfg.check_updates_startup,
+            sync_extracted_tracks_against_audio: cfg.sync_extracted_tracks_against_audio,
             always_on_top: cfg.always_on_top,
             dark_theme: cfg.dark_theme,
             remember_changes: cfg.remember_changes,
@@ -217,6 +221,8 @@ impl SettingsForm {
         cfg.manual_save_mode = parse_manual_save_mode(&self.manual_save_mode);
         cfg.manual_destination_folder = trimmed_option(&self.manual_destination_folder);
         cfg.add_ms_prefix = self.add_ms_prefix;
+        cfg.check_updates_startup = self.check_updates_startup;
+        cfg.sync_extracted_tracks_against_audio = self.sync_extracted_tracks_against_audio;
         cfg.always_on_top = self.always_on_top;
         cfg.dark_theme = self.dark_theme;
         cfg.theme = if self.dark_theme {
@@ -272,6 +278,8 @@ mod tests {
             manual_save_mode: SaveMode::Desktop,
             manual_destination_folder: Some("C:/Manual".into()),
             add_ms_prefix: false,
+            check_updates_startup: false,
+            sync_extracted_tracks_against_audio: false,
             always_on_top: true,
             dark_theme: false,
             remember_changes: false,
@@ -304,6 +312,8 @@ mod tests {
             Some("C:/Manual")
         );
         assert!(!applied.add_ms_prefix);
+        assert!(!applied.check_updates_startup);
+        assert!(!applied.sync_extracted_tracks_against_audio);
         assert!(applied.always_on_top);
         assert!(!applied.dark_theme);
         assert_eq!(applied.theme, "light");

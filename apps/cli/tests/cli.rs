@@ -263,11 +263,12 @@ fn batch_syncs_marks_processed_and_skips_on_second_run() {
     assert_eq!(lines[0]["skipped"], true);
     assert_eq!(lines.last().unwrap()["summary"]["skipped"], 1);
     assert_eq!(lines.last().unwrap()["summary"]["ok"], 0);
-    assert!(cfg
-        .parent()
-        .unwrap()
-        .join("processed_items.ndjson")
-        .is_file());
+    assert!(
+        cfg.parent()
+            .unwrap()
+            .join("processed_items.ndjson")
+            .is_file()
+    );
 }
 
 #[test]

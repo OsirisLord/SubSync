@@ -12,7 +12,7 @@
 //! 5. Report normalized correlation / peak-to-sidelobe ratio for **"Needs Review"** gating.
 
 use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
-use rustfft::{num_complex::Complex, FftPlanner};
+use rustfft::{FftPlanner, num_complex::Complex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use subsync_core::{EngineId, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus};

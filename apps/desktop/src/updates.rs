@@ -4,7 +4,7 @@
 
 //! Update checks and the hand-off to the standalone Rust updater.
 
-pub use subsync_updater::{fetch_latest_release, is_newer, RELEASES_PAGE_URL};
+pub use subsync_updater::{RELEASES_PAGE_URL, fetch_latest_release, is_newer};
 
 /// Start the adjacent updater and return immediately. The desktop process
 /// exits after this succeeds so the installer can replace locked binaries.

@@ -4,8 +4,8 @@
 
 //! Pure-Rust subtitle format conversion to SRT and parsed cue representation.
 
-use crate::shift::{format_hms_ms, parse_hms_ms};
 use crate::SubtitleError;
+use crate::shift::{format_hms_ms, parse_hms_ms};
 use regex::Regex;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -191,13 +191,14 @@ fn parse_microdvd_cues(text: &str) -> Vec<SubtitleCue> {
         let start_f: i64 = caps[1].parse().unwrap_or(0);
         let end_f: i64 = caps[2].parse().unwrap_or(0);
         let body = &caps[3];
-        if idx == 0 && start_f == end_f && (start_f == 0 || start_f == 1) {
-            if let Ok(parsed) = body.trim().parse::<f64>() {
-                if parsed > 0.0 {
-                    fps = parsed;
-                    continue;
-                }
-            }
+        if idx == 0
+            && start_f == end_f
+            && (start_f == 0 || start_f == 1)
+            && let Ok(parsed) = body.trim().parse::<f64>()
+            && parsed > 0.0
+        {
+            fps = parsed;
+            continue;
         }
         let start_ms = (start_f as f64 * 1000.0 / fps).round() as i64;
         let end_ms = (end_f as f64 * 1000.0 / fps).round() as i64;
@@ -234,14 +235,14 @@ fn parse_sbv_cues(text: &str) -> Vec<SubtitleCue> {
             i += 1;
         }
         let body = body_lines.join("\n").trim().to_string();
-        if let (Some(start_ms), Some(end_ms)) = (start, end) {
-            if !body.is_empty() {
-                cues.push(SubtitleCue {
-                    start_ms,
-                    end_ms,
-                    text: body,
-                });
-            }
+        if let (Some(start_ms), Some(end_ms)) = (start, end)
+            && !body.is_empty()
+        {
+            cues.push(SubtitleCue {
+                start_ms,
+                end_ms,
+                text: body,
+            });
         }
     }
     cues

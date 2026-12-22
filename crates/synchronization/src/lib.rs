@@ -5,23 +5,23 @@
 //! Single and batch synchronization orchestration using `std::thread` + `std::sync::mpsc` (no `tokio`).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
 use std::thread;
 use subsync_core::{
     EngineId, ProgressEvent, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus,
 };
 use subsync_engines::{
-    select_engines, AlassEngine, NativeFfsubsyncEngine, SyncEngine, SyncRequest,
+    AlassEngine, NativeFfsubsyncEngine, SyncEngine, SyncRequest, select_engines,
 };
 
 pub mod reference;
 
 pub use reference::{
+    EXTRACTED_TRACK_PREFIX, PreparedReference, ReferenceOptions, SelectedExtractionResult,
     build_extracted_subtitle_path, extract_selected_embedded_subtitles, prepare_sync_reference,
-    sanitize_language_tag, should_extract_subtitles, PreparedReference, ReferenceOptions,
-    SelectedExtractionResult, EXTRACTED_TRACK_PREFIX,
+    sanitize_language_tag, should_extract_subtitles,
 };
 
 /// Facade re-export: media helpers (audio wrapping, probing) stay reachable

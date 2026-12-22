@@ -132,12 +132,12 @@ pub fn pair_paths(references: &[String], subtitles: &[String]) -> PairingResult 
                 best_match = Some(sub);
             }
         }
-        if let Some(sub) = best_match {
-            if best_score >= SIMILARITY_THRESHOLD {
-                pairs.push((reference.clone(), sub.clone()));
-                paired_refs.insert(reference.clone());
-                paired_subs.insert(sub.clone());
-            }
+        if let Some(sub) = best_match
+            && best_score >= SIMILARITY_THRESHOLD
+        {
+            pairs.push((reference.clone(), sub.clone()));
+            paired_refs.insert(reference.clone());
+            paired_subs.insert(sub.clone());
         }
     }
 

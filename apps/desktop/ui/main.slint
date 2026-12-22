@@ -28,6 +28,7 @@ export struct BatchRow {
 
 component TabButton inherits Rectangle {
     in property <string> label;
+    in property <image> icon;
     in property <bool> selected: false;
     in property <bool> interactive: true;
     callback clicked();
@@ -41,12 +42,58 @@ component TabButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
 
-    Text {
-        text: root.label;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        font-weight: root.selected ? 600 : 400;
-        color: root.interactive ? Palette.foreground : Palette.foreground.transparentize(0.3);
+    HorizontalBox {
+        alignment: center;
+        spacing: 7px;
+        Image {
+            source: root.icon;
+            width: 17px;
+            height: 17px;
+        }
+        Text {
+            text: root.label;
+            vertical-alignment: center;
+            font-weight: root.selected ? 600 : 400;
+            color: root.interactive ? Palette.foreground : Palette.foreground.transparentize(0.3);
+        }
+    }
+    TouchArea {
+        clicked => {
+            if (root.interactive) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+component IconTextButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> interactive: true;
+    callback clicked();
+
+    height: 36px;
+    min-width: 92px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Palette.border;
+    background: Palette.alternate-background;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    HorizontalBox {
+        alignment: center;
+        spacing: 7px;
+        Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: root.label;
+            vertical-alignment: center;
+            color: root.interactive ? Palette.foreground : Palette.foreground.transparentize(0.3);
+        }
     }
     TouchArea {
         clicked => {
@@ -134,6 +181,8 @@ export component MainWindow inherits Window {
     in-out property <string> update-status: "";
     in-out property <bool> pin-on-top: false;
     in-out property <bool> dark-theme: true;
+    in-out property <bool> check-updates-startup: true;
+    in-out property <bool> sync-extracted-against-audio: true;
 
     // Shared status
     in-out property <string> status-text: "Select a video/audio/subtitle reference and subtitle file.";
@@ -220,6 +269,7 @@ export component MainWindow inherits Window {
     callback batch-start();
     callback cancel-job();
     callback clear-processed();
+    callback clear-log();
     callback toggle-theme();
     callback settings-changed();
     callback open-releases();
@@ -257,6 +307,9 @@ export component MainWindow inherits Window {
             } else if event.text == Key.Escape && root.show-settings {
                 root.show-settings = false;
                 accept
+            } else if event.text == Key.Escape && root.show-log {
+                root.show-log = false;
+                accept
             } else {
                 reject
             }
@@ -273,14 +326,11 @@ export component MainWindow inherits Window {
                     width: 42px;
                     height: 42px;
                     border-radius: 12px;
-                    background: #4F7CFF;
-                    Text {
-                        text: "S";
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-size: 1.35rem;
-                        font-weight: 800;
-                        color: white;
+                    clip: true;
+                    Image {
+                        source: @image-url("assets/subsync-mark.svg");
+                        width: 42px;
+                        height: 42px;
                     }
                 }
                 VerticalBox {
@@ -310,16 +360,18 @@ export component MainWindow inherits Window {
                 Button {
                     text: root.dark-theme ? "Light mode" : "Dark mode";
                     min-height: 36px;
+                    enabled: !root.is-running;
                     clicked => { root.toggle-theme(); }
                 }
-                Button {
-                    text: "Settings";
-                    min-height: 36px;
+                IconTextButton {
+                    label: "Settings";
+                    icon: @image-url("assets/action-settings.svg");
+                    interactive: !root.is-running;
                     clicked => { root.show-settings = true; }
                 }
-                Button {
-                    text: "About";
-                    min-height: 36px;
+                IconTextButton {
+                    label: "About";
+                    icon: @image-url("assets/action-info.svg");
                     clicked => { root.show-about = true; }
                 }
             }
@@ -329,24 +381,28 @@ export component MainWindow inherits Window {
                 spacing: 6px;
                 TabButton {
                     label: "Sync";
+                    icon: @image-url("assets/nav-sync.svg");
                     selected: root.active-tab == 0;
                     interactive: !root.is-running;
                     clicked => { root.active-tab = 0; }
                 }
                 TabButton {
                     label: "Shift";
+                    icon: @image-url("assets/nav-shift.svg");
                     selected: root.active-tab == 1;
                     interactive: !root.is-running;
                     clicked => { root.active-tab = 1; }
                 }
                 TabButton {
                     label: "Convert";
+                    icon: @image-url("assets/nav-convert.svg");
                     selected: root.active-tab == 2;
                     interactive: !root.is-running;
                     clicked => { root.active-tab = 2; }
                 }
                 TabButton {
                     label: "Batch";
+                    icon: @image-url("assets/nav-batch.svg");
                     selected: root.active-tab == 3;
                     interactive: !root.is-running;
                     clicked => { root.active-tab = 3; }
@@ -393,6 +449,11 @@ export component MainWindow inherits Window {
                                 font-size: 0.75rem;
                                 color: root.secondary-text;
                                 wrap: word-wrap;
+                            }
+                            if root.reference-path == "" || root.subtitle-path == "" : Text {
+                                text: "Next: choose both files to enable synchronization.";
+                                font-size: 0.75rem;
+                                color: root.secondary-text;
                             }
                         }
                     }
@@ -465,6 +526,11 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: "Positive values delay subtitles; negative values advance them.";
+                                font-size: 0.75rem;
+                                color: root.secondary-text;
+                            }
+                            if root.shift-subtitle-path == "" : Text {
+                                text: "Next: choose a subtitle file to enable shifting.";
                                 font-size: 0.75rem;
                                 color: root.secondary-text;
                             }
@@ -547,6 +613,11 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: "Writes an .srt file next to the input subtitle.";
+                                font-size: 0.75rem;
+                                color: root.secondary-text;
+                            }
+                            if root.convert-subtitle-path == "" : Text {
+                                text: "Next: choose a subtitle file to enable conversion.";
                                 font-size: 0.75rem;
                                 color: root.secondary-text;
                             }
@@ -781,6 +852,12 @@ export component MainWindow inherits Window {
                     min-height: 36px;
                     clicked => { root.show-log = !root.show-log; }
                 }
+                if root.show-log : Button {
+                    text: "Clear log";
+                    min-height: 36px;
+                    enabled: root.log-text != "" && !root.is-running;
+                    clicked => { root.clear-log(); }
+                }
                 Text {
                     text: root.is-running ? "Operation in progress..." : "Idle";
                     vertical-alignment: center;
@@ -820,7 +897,7 @@ export component MainWindow inherits Window {
             width: root.width;
             height: root.height;
             background: #00000066;
-            TouchArea { clicked => { } }
+            TouchArea { clicked => { root.show-settings = false; } }
 
             settings-card := Rectangle {
                 x: (root.width - self.width) / 2;
@@ -976,6 +1053,12 @@ export component MainWindow inherits Window {
                                 toggled => { root.settings-changed(); }
                             }
                             CheckBox {
+                                text: "Sync extracted subtitles against the video's audio";
+                                checked <=> root.sync-extracted-against-audio;
+                                enabled: !root.is-running;
+                                toggled => { root.settings-changed(); }
+                            }
+                            CheckBox {
                                 text: "Keep extracted subtitles";
                                 checked <=> root.keep-extracted;
                                 enabled: !root.is-running;
@@ -996,6 +1079,13 @@ export component MainWindow inherits Window {
                             CheckBox {
                                 text: "Keep window always on top";
                                 checked <=> root.pin-on-top;
+                                enabled: !root.is-running;
+                                toggled => { root.settings-changed(); }
+                            }
+                            CheckBox {
+                                text: "Check for stable updates at startup";
+                                checked <=> root.check-updates-startup;
+                                enabled: !root.is-running;
                                 toggled => { root.settings-changed(); }
                             }
                             CheckBox {
@@ -1016,13 +1106,13 @@ export component MainWindow inherits Window {
             width: root.width;
             height: root.height;
             background: #00000066;
-            TouchArea { clicked => { } }
+            TouchArea { clicked => { root.show-about = false; } }
 
             Rectangle {
                 x: (root.width - self.width) / 2;
                 y: (root.height - self.height) / 2;
                 width: min(540px, root.width - 32px);
-                height: 360px;
+                height: min(root.height - 32px, 500px);
                 border-radius: 10px;
                 border-width: 1px;
                 border-color: Palette.border;
@@ -1066,21 +1156,24 @@ export component MainWindow inherits Window {
                         font-size: 0.8rem;
                         color: root.secondary-text;
                     }
-                    HorizontalBox {
+                    VerticalBox {
                         spacing: 8px;
                         Button {
                             text: "Check for updates";
                             min-height: 44px;
+                            horizontal-stretch: 1;
                             clicked => { root.check-updates(); }
                         }
                         Button {
                             text: "Open releases page";
                             min-height: 44px;
+                            horizontal-stretch: 1;
                             clicked => { root.open-releases(); }
                         }
                         Button {
                             text: "Download and install update";
                             min-height: 44px;
+                            horizontal-stretch: 1;
                             clicked => { root.install-update(); }
                         }
                     }

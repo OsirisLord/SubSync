@@ -144,12 +144,11 @@ fn microdvd_header_fps(text: &str) -> Option<f64> {
         Regex::new(r"^\{[01]\}\{[01]\}(\d+(?:\.\d+)?)\s*$").expect("valid microdvd header regex")
     });
     for line in text.lines() {
-        if let Some(caps) = re.captures(line.trim()) {
-            if let Ok(fps) = caps[1].parse::<f64>() {
-                if fps > 0.0 {
-                    return Some(fps);
-                }
-            }
+        if let Some(caps) = re.captures(line.trim())
+            && let Ok(fps) = caps[1].parse::<f64>()
+            && fps > 0.0
+        {
+            return Some(fps);
         }
     }
     None
@@ -327,31 +326,31 @@ fn format_seconds_trimmed(ms: i64) -> String {
 
 fn format_ttml_shifted(original: &str, shifted_ms: i64, tick_rate: f64) -> String {
     let v = original.trim();
-    if let Some(rest) = v.strip_suffix("ms") {
-        if rest.trim().parse::<f64>().is_ok() {
-            return format!("{}ms", shifted_ms.max(0));
-        }
+    if let Some(rest) = v.strip_suffix("ms")
+        && rest.trim().parse::<f64>().is_ok()
+    {
+        return format!("{}ms", shifted_ms.max(0));
     }
-    if let Some(rest) = v.strip_suffix('s') {
-        if rest.trim().parse::<f64>().is_ok() {
-            return format!("{}s", format_seconds_trimmed(shifted_ms));
-        }
+    if let Some(rest) = v.strip_suffix('s')
+        && rest.trim().parse::<f64>().is_ok()
+    {
+        return format!("{}s", format_seconds_trimmed(shifted_ms));
     }
-    if let Some(rest) = v.strip_suffix('t') {
-        if rest.trim().parse::<f64>().is_ok() {
-            let ticks = (shifted_ms.max(0) as f64 * tick_rate / 1000.0).round() as i64;
-            return format!("{ticks}t");
-        }
+    if let Some(rest) = v.strip_suffix('t')
+        && rest.trim().parse::<f64>().is_ok()
+    {
+        let ticks = (shifted_ms.max(0) as f64 * tick_rate / 1000.0).round() as i64;
+        return format!("{ticks}t");
     }
-    if let Some(rest) = v.strip_suffix('m') {
-        if rest.trim().parse::<f64>().is_ok() {
-            return format!("{}m", format_seconds_trimmed(shifted_ms * 60));
-        }
+    if let Some(rest) = v.strip_suffix('m')
+        && rest.trim().parse::<f64>().is_ok()
+    {
+        return format!("{}m", format_seconds_trimmed(shifted_ms * 60));
     }
-    if let Some(rest) = v.strip_suffix('h') {
-        if rest.trim().parse::<f64>().is_ok() {
-            return format!("{}h", format_seconds_trimmed(shifted_ms * 3600));
-        }
+    if let Some(rest) = v.strip_suffix('h')
+        && rest.trim().parse::<f64>().is_ok()
+    {
+        return format!("{}h", format_seconds_trimmed(shifted_ms * 3600));
     }
     if v.matches(':').count() == 3 && !v.contains('.') && !v.contains(',') {
         let clamped = shifted_ms.max(0);

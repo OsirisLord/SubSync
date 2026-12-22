@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (c) 2026 SubSync Contributors -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <path d="M5 7h10M5 12h7M5 17h10" fill="none" stroke="#8FA8FF" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="m16 10 3-3 3 3M19 7v10M16 14l3 3 3-3" fill="none" stroke="#46D6C3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

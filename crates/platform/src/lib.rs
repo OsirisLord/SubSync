@@ -53,10 +53,10 @@ pub fn legacy_default_config_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(windows)]
     {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            if !appdata.is_empty() {
-                dirs.push(PathBuf::from(appdata).join("AutoSubSync"));
-            }
+        if let Some(appdata) = std::env::var_os("APPDATA")
+            && !appdata.is_empty()
+        {
+            dirs.push(PathBuf::from(appdata).join("AutoSubSync"));
         }
     }
     if let Some(config) = directories::BaseDirs::new().map(|b| b.config_dir().to_path_buf()) {
@@ -241,14 +241,14 @@ pub fn find_on_path(executable: &str) -> Option<PathBuf> {
         };
 
     let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            search_dirs.push(dir.to_path_buf());
-            search_dirs.push(dir.join("resources"));
-            search_dirs.push(dir.join("resources").join("bin"));
-            search_dirs.push(dir.join("resources").join("ffmpeg-bin"));
-            search_dirs.push(dir.join("resources").join("alass-bin"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        search_dirs.push(dir.to_path_buf());
+        search_dirs.push(dir.join("resources"));
+        search_dirs.push(dir.join("resources").join("bin"));
+        search_dirs.push(dir.join("resources").join("ffmpeg-bin"));
+        search_dirs.push(dir.join("resources").join("alass-bin"));
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         search_dirs.extend(std::env::split_paths(&path_var));

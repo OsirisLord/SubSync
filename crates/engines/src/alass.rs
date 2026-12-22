@@ -221,11 +221,13 @@ mod tests {
             custom_args: Vec::new(),
         };
         let args = encoding_args(&req);
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--encoding-inc", "windows-1254"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--encoding-ref", "windows-1254"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--encoding-inc", "windows-1254"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--encoding-ref", "windows-1254"])
+        );
     }
 }

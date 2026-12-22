@@ -21,16 +21,16 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use subsync_config::{AppConfig, DedupStore};
 use subsync_core::{
-    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, EngineId, PartialFileHash,
-    ProgressEvent, SyncStatus,
+    EngineId, PartialFileHash, ProgressEvent, SyncStatus, compute_partial_hash, is_subtitle_file,
+    pair_folder, pair_folders,
 };
 use subsync_jobs::{
-    convert_file, execute_sync, manual_shift_output_path, shift_file, JobError, SyncJobOptions,
-    TextJobOptions,
+    JobError, SyncJobOptions, TextJobOptions, convert_file, execute_sync, manual_shift_output_path,
+    shift_file,
 };
 use ui::{BatchRow, MainWindow, StatusKind};
 
@@ -91,6 +91,8 @@ fn read_form(win: &MainWindow) -> SettingsForm {
         manual_save_mode: win.get_manual_save_mode().to_string(),
         manual_destination_folder: win.get_manual_destination_folder().to_string(),
         add_ms_prefix: win.get_add_ms_prefix(),
+        check_updates_startup: win.get_check_updates_startup(),
+        sync_extracted_tracks_against_audio: win.get_sync_extracted_against_audio(),
         always_on_top: win.get_pin_on_top(),
         dark_theme: win.get_dark_theme(),
         remember_changes: win.get_remember_changes(),
@@ -118,6 +120,8 @@ fn load_form(win: &MainWindow, cfg: &AppConfig) {
     win.set_manual_save_mode(form.manual_save_mode.into());
     win.set_manual_destination_folder(form.manual_destination_folder.into());
     win.set_add_ms_prefix(form.add_ms_prefix);
+    win.set_check_updates_startup(form.check_updates_startup);
+    win.set_sync_extracted_against_audio(form.sync_extracted_tracks_against_audio);
     win.set_pin_on_top(form.always_on_top);
     win.set_dark_theme(form.dark_theme);
     win.set_remember_changes(form.remember_changes);
@@ -333,6 +337,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_reference_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Reference selected. Now choose the subtitle to synchronize.",
+                );
             }
         });
     }
@@ -348,6 +357,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_subtitle_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Subtitle selected. Synchronization is ready when you are.",
+                );
             }
         });
     }
@@ -363,6 +377,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_shift_subtitle_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Subtitle selected. Enter an offset to continue.",
+                );
             }
         });
     }
@@ -378,6 +397,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_convert_subtitle_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Subtitle selected. Conversion is ready to start.",
+                );
             }
         });
     }
@@ -393,6 +417,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = dialog.pick_folder() {
                 win.set_batch_folder(dir.display().to_string().into());
                 remember_last_dir(&state, &dir);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Folder selected. Load pairs to review the batch.",
+                );
             }
         });
     }
@@ -408,6 +437,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = dialog.pick_folder() {
                 win.set_batch_video_dir(dir.display().to_string().into());
                 remember_last_dir(&state, &dir);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Video folder selected. Choose the matching subtitle folder.",
+                );
             }
         });
     }
@@ -423,6 +457,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = dialog.pick_folder() {
                 win.set_batch_subtitle_dir(dir.display().to_string().into());
                 remember_last_dir(&state, &dir);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Subtitle folder selected. Load pairs to review the batch.",
+                );
             }
         });
     }
@@ -438,6 +477,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = dialog.pick_folder() {
                 win.set_batch_output_dir(dir.display().to_string().into());
                 remember_last_dir(&state, &dir);
+                set_status(&win, StatusKind::Info, "Batch output folder selected.");
             }
         });
     }
@@ -449,6 +489,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 win.set_destination_folder(dir.display().to_string().into());
                 apply_ui_settings(&win, &state, false);
+                set_status(
+                    &win,
+                    StatusKind::Info,
+                    "Automatic sync destination updated.",
+                );
             }
         });
     }
@@ -460,6 +505,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 win.set_manual_destination_folder(dir.display().to_string().into());
                 apply_ui_settings(&win, &state, false);
+                set_status(&win, StatusKind::Info, "Manual shift destination updated.");
             }
         });
     }
@@ -1168,6 +1214,17 @@ fn main() -> Result<(), slint::PlatformError> {
                     set_status(&win, StatusKind::Failed, &text);
                     push_log(&win, &text);
                 }
+            }
+        });
+    }
+
+    // ---- Session log ----
+    {
+        let weak = ui.as_weak();
+        ui.on_clear_log(move || {
+            if let Some(win) = weak.upgrade() {
+                win.set_log_text("".into());
+                set_status(&win, StatusKind::Info, "Log cleared for this session.");
             }
         });
     }

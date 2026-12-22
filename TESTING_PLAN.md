@@ -22,6 +22,29 @@ encoding detection/override, cancellation, engine availability, updater URL
 allowlisting and checksum verification, and the checked-in golden fixtures in
 `tests/fixtures`.
 
+## 1.1 Desktop GUI acceptance
+
+Run the built desktop executable from a clean or portable data directory and
+verify the following user-visible flows:
+
+- Sync, Shift, Convert, and Batch tabs show the correct branded navigation
+  icons, actionable browse controls, useful empty-state guidance, and a clear
+  primary action.
+- File and folder pickers update the selected path and status text; invalid
+  input produces an error state rather than a silent no-op.
+- A running job disables conflicting controls, updates progress/status, permits
+  cancellation, and restores the idle state on success, failure, or cancel.
+- Settings persist theme, output, engine, encoding, timing, update, and audio
+  options; the settings dialog closes through Save, Cancel, Escape, and the
+  backdrop without accidentally starting work.
+- The About dialog, update action, session log, Clear log action, theme toggle,
+  and always-on-top control work without placeholder buttons or dead menu items.
+- The embedded logo and SVG action/navigation assets load from the packaged
+  executable, with no dependency on the source checkout or Python assets.
+
+Record the executable version, selected workflow, result state, and any
+environment-dependent limitation in the release evidence.
+
 ## 2. Windows packaging gates
 
 For a release candidate:
@@ -46,9 +69,10 @@ The Windows workflow must pass on the branch and on the release tag. It checks
 the pinned toolchain, formatting, clippy, workspace tests, release binaries,
 CLI/updater smoke tests, license generation, portable ZIP, Inno installer,
 checksums, and WinGet manifests. The Docker workflow must build both Docker
-images on its Ubuntu runner. A tag release is published only after the Windows
-job succeeds and must contain the installer, portable ZIP, checksums, and
-WinGet YAML files.
+images on its Ubuntu runner, run the CLI image's version/engine smoke tests,
+and probe the desktop image's noVNC endpoint. A tag release is published only
+after the Windows job succeeds and must contain the installer, portable ZIP,
+checksums, and WinGet YAML files.
 
 ## 4. Legacy baseline and removal acceptance
 

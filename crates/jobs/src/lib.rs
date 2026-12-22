@@ -17,15 +17,15 @@ use subsync_core::{
     EngineId, OutputEncoding, ProgressEvent, ReferenceKind, SaveMode, SyncOutcome, SyncStatus,
 };
 use subsync_engines::{
-    build_alass_args, build_ffsubsync_args, split_extra_tokens, AlassOptions, FfsubsyncOptions,
-    SyncRequest,
+    AlassOptions, FfsubsyncOptions, SyncRequest, build_alass_args, build_ffsubsync_args,
+    split_extra_tokens,
 };
 use subsync_platform::user_desktop_dir;
 use subsync_subtitle::convert::convert_to_srt;
 use subsync_subtitle::encoding::{decode_bytes, encode_text};
 use subsync_subtitle::shift::shift_subtitle_text;
 use subsync_synchronization::{
-    classify_reference, prepare_sync_reference, run_sync, ReferenceOptions,
+    ReferenceOptions, classify_reference, prepare_sync_reference, run_sync,
 };
 use thiserror::Error;
 
