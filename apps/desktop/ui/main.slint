@@ -15,6 +15,14 @@ export enum StatusKind {
     cancelled,
 }
 
+export enum FlowState {
+    empty,
+    files_ready,
+    syncing,
+    done,
+    error,
+}
+
 export struct BatchRow {
     reference: string,
     subtitle: string,
@@ -66,13 +74,18 @@ component AppButton inherits Rectangle {
     in property <image> icon;
     callback clicked();
 
-    height: root.compact ? 32px : 40px;
+    height: root.compact ? 32px : 42px;
     min-width: root.compact ? 64px : 88px;
-    border-radius: Theme.radius-sm + 2px;
-    border-width: root.primary || root.ghost ? 0px : 1px;
-    border-color: Theme.border-strong;
+    border-radius: 8px;
+    opacity: root.enabled ? 1.0 : 0.42;
+    border-width: key-area.has-focus
+        ? 2px
+        : (root.primary || root.ghost ? 0px : 1px);
+    border-color: key-area.has-focus
+        ? (root.primary ? Theme.text : Theme.accent)
+        : Theme.border-strong;
     background: !root.enabled
-        ? (Theme.dark ? #1A222E : #EDF0F4)
+        ? (root.primary ? Theme.primary : Theme.surface-2)
         : root.primary
             ? (touch.pressed ? Theme.primary-pressed : touch.has-hover ? Theme.primary-hover : Theme.primary)
             : root.ghost
@@ -97,9 +110,9 @@ component AppButton inherits Rectangle {
         }
         Text {
             text: root.label;
-            font-size: 0.84rem;
+            font-size: 0.85rem;
             font-weight: root.primary ? 600 : 500;
-            color: !root.enabled ? Theme.faint : root.primary ? Theme.on-primary : Theme.text;
+            color: !root.enabled ? Theme.text : root.primary ? Theme.on-primary : Theme.text;
             vertical-alignment: center;
             horizontal-alignment: center;
         }
@@ -119,7 +132,7 @@ component AppButton inherits Rectangle {
     }
     touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
         clicked => {
             root.clicked();
         }
@@ -134,7 +147,9 @@ component NavItem inherits Rectangle {
     callback clicked();
 
     height: 38px;
-    border-radius: Theme.radius-sm + 2px;
+    border-radius: 8px;
+    border-width: key-nav.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
     background: root.selected
         ? Theme.accent-soft
         : touch.has-hover && root.enabled ? Theme.surface-2 : transparent;
@@ -170,9 +185,21 @@ component NavItem inherits Rectangle {
         }
     }
 
+    key-nav := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
+                root.clicked();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
     touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
         clicked => { root.clicked(); }
     }
 }
@@ -326,30 +353,131 @@ component AppCheckBox inherits Rectangle {
     }
 }
 
-component NoticeBanner inherits Rectangle {
-    in property <string> text;
-    in property <image> icon;
-    in property <brush> tone: Theme.muted;
-    height: 38px;
-    border-radius: Theme.radius-md;
-    background: Theme.surface-2;
+// ---- Custom window chrome (matches the active theme; no native frame) ----
+
+component TitleBarButton inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> is-close: false;
+    callback clicked();
+
+    width: 46px;
+    height: 40px;
+    background: touch.pressed
+        ? (root.is-close ? Theme.danger : Theme.surface-3)
+        : touch.has-hover ? Theme.surface-2 : transparent;
+    animate background { duration: 120ms; }
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        text: root.glyph;
+        font-size: 0.86rem;
+        color: touch.has-hover && root.is-close ? #FFFFFF : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    key-close := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if key-close.has-focus : Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        background: transparent;
+    }
+}
+
+component TitleBar inherits Rectangle {
+    callback minimize-window();
+    callback toggle-maximize-window();
+    callback close-window();
+
+    height: 40px;
+    background: Theme.sidebar;
+
+    WindowMoveArea {
+        x: 0;
+        y: 0;
+        width: parent.width - 138px;
+        height: parent.height;
+    }
+
+    Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
     HorizontalBox {
+        x: 0;
+        y: 0;
+        width: parent.width - 138px;
+        height: parent.height;
         padding-left: 12px;
-        padding-right: 12px;
         spacing: 8px;
         Image {
-            source: root.icon;
-            width: 16px;
-            height: 16px;
-            colorize: root.tone;
+            source: @image-url("assets/logo/subsync-mark-256.png");
+            width: 20px;
+            height: 20px;
+            vertical-alignment: center;
         }
         Text {
-            text: root.text;
-            font-size: 0.78rem;
-            color: Theme.muted;
-            overflow: elide;
+            text: "SubSync";
+            font-size: 0.86rem;
+            font-weight: 600;
+            color: Theme.text;
             vertical-alignment: center;
-            horizontal-stretch: 1;
+        }
+    }
+
+    HorizontalBox {
+        x: parent.width - 138px;
+        y: 0;
+        width: 138px;
+        height: parent.height;
+        spacing: 0;
+        padding: 0;
+        TitleBarButton {
+            label: "Minimize";
+            glyph: "−";
+            clicked => { root.minimize-window(); }
+        }
+        TitleBarButton {
+            label: "Maximize or restore";
+            glyph: "□";
+            clicked => { root.toggle-maximize-window(); }
+        }
+        TitleBarButton {
+            label: "Close";
+            glyph: "×";
+            is-close: true;
+            clicked => { root.close-window(); }
         }
     }
 }
@@ -358,10 +486,12 @@ component NoticeBanner inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "SubSync";
+    no-frame: true;
+    resize-border-width: 6px;
     preferred-width: 980px;
-    preferred-height: 640px;
+    preferred-height: 660px;
     min-width: 780px;
-    min-height: 540px;
+    min-height: 560px;
     always-on-top: root.pin-on-top;
     background: Theme.bg;
 
@@ -383,7 +513,9 @@ export component MainWindow inherits Window {
     in-out property <bool> sync-extracted-against-audio: true;
 
     // Shared status
-    in-out property <string> status-text: "Select a reference and a subtitle to begin.";
+    in-out property <FlowState> flow-state: FlowState.empty;
+    in-out property <string> error-message: "";
+    in-out property <string> status-text: "";
     in-out property <StatusKind> status-kind: StatusKind.info;
     in-out property <float> progress: 0.0;
     in-out property <bool> is-running: false;
@@ -394,6 +526,7 @@ export component MainWindow inherits Window {
     in-out property <string> reference-path: "";
     in-out property <string> subtitle-path: "";
     in-out property <string> sync-output-hint: "";
+    in-out property <bool> overwrite-input: false;
 
     // Shift tab
     in-out property <string> shift-subtitle-path: "";
@@ -478,6 +611,9 @@ export component MainWindow inherits Window {
     callback open-releases();
     callback check-updates();
     callback install-update();
+    callback minimize-window();
+    callback toggle-maximize-window();
+    callback close-window();
 
     init => {
         Theme.dark = root.dark-theme;
@@ -490,11 +626,11 @@ export component MainWindow inherits Window {
     changed active-tab => {
         if !root.is-running {
             root.status-kind = StatusKind.info;
-            root.status-text = root.active-tab == 0
-                ? "Choose a reference and a subtitle to begin."
-                : root.active-tab == 1 ? "Choose a subtitle and enter how far to shift it."
+            root.status-text = root.active-tab == 1
+                ? "Choose a subtitle and enter how far to shift it."
                 : root.active-tab == 2 ? "Choose a subtitle to convert to SRT."
-                : "Choose a folder or matching folders, then load pairs.";
+                : root.active-tab == 3 ? "Choose a folder or matching folders, then load pairs."
+                : "";
         }
     }
     changed shift-subtitle-path => { root.refresh-preview(); }
@@ -520,8 +656,21 @@ export component MainWindow inherits Window {
         : root.status-kind == StatusKind.cancelled ? Theme.muted
         : Theme.muted;
 
+    TitleBar {
+        x: 0;
+        y: 0;
+        width: root.width;
+        minimize-window => { root.minimize-window(); }
+        toggle-maximize-window => { root.toggle-maximize-window(); }
+        close-window => { root.close-window(); }
+    }
+
     // Escape closes overlays even while an input holds focus.
     keys := FocusScope {
+        x: 0;
+        y: 40px;
+        width: root.width;
+        height: root.height - 40px;
         capture-key-pressed(event) => {
             if event.text == Key.Escape && root.show-about {
                 root.show-about = false;
@@ -688,29 +837,6 @@ export component MainWindow inherits Window {
                                 color: Theme.muted;
                             }
                         }
-                        if root.is-running : Rectangle {
-                            height: 28px;
-                            border-radius: 14px;
-                            background: Theme.accent-soft;
-                            HorizontalBox {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 6px;
-                                Image {
-                                    source: @image-url("assets/icons/spark.svg");
-                                    width: 14px;
-                                    height: 14px;
-                                    colorize: Theme.accent;
-                                }
-                                Text {
-                                    text: "Working";
-                                    font-size: 0.74rem;
-                                    font-weight: 600;
-                                    color: Theme.accent;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
                     }
 
                     // ---- Sync tab ----
@@ -718,13 +844,13 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                         VerticalBox {
                             width: 100%;
-                            spacing: 12px;
+                            spacing: 16px;
                             Card {
                                 VerticalBox {
                                     padding: 18px;
                                     spacing: 12px;
                                     PathPicker {
-                                        label: "Reference";
+                                        label: "Your video";
                                         text: root.reference-path;
                                         placeholder: "Video, audio file, or reference subtitle";
                                         icon: @image-url("assets/icons/film.svg");
@@ -732,75 +858,120 @@ export component MainWindow inherits Window {
                                         browse => { root.pick-reference(); }
                                     }
                                     PathPicker {
-                                        label: "Subtitle to synchronize";
+                                        label: "The subtitle to fix";
                                         text: root.subtitle-path;
-                                        placeholder: "SRT, ASS, VTT, SUB, TTML, or other subtitle";
+                                        placeholder: "SRT, ASS, VTT, or another subtitle file";
                                         icon: @image-url("assets/icons/subtitle.svg");
                                         enabled: !root.is-running;
                                         browse => { root.pick-subtitle(); }
                                     }
+                                }
+                            }
+
+                            VerticalBox {
+                                spacing: 8px;
+                                AppButton {
+                                    label: root.flow-state == FlowState.syncing ? "Fixing subtitles..." : "Fix subtitles";
+                                    primary: true;
+                                    enabled: root.flow-state == FlowState.files_ready
+                                        || root.flow-state == FlowState.error;
+                                    height: 44px;
+                                    width: 200px;
+                                    clicked => { root.start-sync(); }
+                                }
+                                if root.flow-state == FlowState.empty : Text {
+                                    text: "Add a video and a subtitle to enable syncing.";
+                                    font-size: 0.8rem;
+                                    color: Theme.muted;
+                                }
+                                if root.flow-state == FlowState.files_ready : Text {
+                                    text: "Saved as a new file — your original stays untouched";
+                                    font-size: 0.8rem;
+                                    color: Theme.muted;
+                                }
+                            }
+
+                            if root.flow-state == FlowState.syncing : Card {
+                                height: 136px;
+                                VerticalBox {
+                                    padding: 16px;
+                                    spacing: 10px;
                                     Text {
-                                        text: root.sync-output-hint == ""
-                                            ? "Output follows your saved settings."
-                                            : root.sync-output-hint;
-                                        font-size: 0.76rem;
-                                        color: Theme.faint;
+                                        text: root.status-text == "" ? "Fixing subtitles..." : root.status-text;
+                                        font-size: 0.86rem;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                    }
+                                    ProgressBar {
+                                        value: root.progress;
+                                    }
+                                    HorizontalBox {
+                                        spacing: 10px;
+                                        Text {
+                                            text: Math.round(root.progress * 100) + "%";
+                                            font-size: 0.78rem;
+                                            color: Theme.muted;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        AppButton {
+                                            label: "Cancel";
+                                            compact: true;
+                                            enabled: root.flow-state == FlowState.syncing;
+                                            clicked => { root.cancel-job(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.flow-state == FlowState.done : Card {
+                                height: 140px;
+                                VerticalBox {
+                                    padding: 16px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Subtitles are synced";
+                                        font-size: 0.95rem;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                    }
+                                    if root.last-output != "" : Text {
+                                        text: "Saved to " + root.last-output;
+                                        font-size: 0.8rem;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "Saved as a new file — your original stays untouched";
+                                        font-size: 0.8rem;
+                                        color: Theme.muted;
                                         wrap: word-wrap;
                                     }
                                 }
                             }
-                            HorizontalBox {
-                                spacing: 10px;
-                                AppButton {
-                                    label: root.is-running ? "Syncing..." : "Sync subtitle";
-                                    primary: true;
-                                    show-icon: true;
-                                    icon: @image-url("assets/icons/sync.svg");
-                                    enabled: !root.is-running && root.reference-path != "" && root.subtitle-path != "";
-                                    width: 210px;
-                                    clicked => { root.start-sync(); }
-                                }
-                            }
-                            if root.last-output != "" : NoticeBanner {
-                                text: "Last output: " + root.last-output;
-                                icon: @image-url("assets/icons/check.svg");
-                                tone: Theme.success;
-                            }
-                            if root.reference-path == "" && root.subtitle-path == "" : Rectangle {
-                                height: 86px;
-                                border-radius: Theme.radius-lg;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                background: transparent;
-                                HorizontalBox {
-                                    padding-left: 18px;
-                                    padding-right: 18px;
-                                    spacing: 14px;
-                                    Image {
-                                        source: @image-url("assets/icons/spark.svg");
-                                        width: 22px;
-                                        height: 22px;
-                                        colorize: Theme.accent;
+
+                            if root.flow-state == FlowState.error : Card {
+                                height: 112px;
+                                VerticalBox {
+                                    padding: 16px;
+                                    spacing: 10px;
+                                    Text {
+                                        text: root.error-message == ""
+                                            ? "Could not fix this subtitle."
+                                            : root.error-message;
+                                        font-size: 0.86rem;
+                                        color: Theme.danger;
+                                        wrap: word-wrap;
                                     }
-                                    VerticalBox {
-                                        alignment: LayoutAlignment.center;
-                                        spacing: 3px;
-                                        horizontal-stretch: 1;
-                                        Text {
-                                            text: "Nothing selected yet";
-                                            font-size: 0.88rem;
-                                            font-weight: 600;
-                                            color: Theme.text;
-                                        }
-                                        Text {
-                                            text: "Choose a reference above (a video, an audio track, or an already-synced subtitle), then choose the subtitle you want to fix.";
-                                            font-size: 0.78rem;
-                                            color: Theme.muted;
-                                            wrap: word-wrap;
-                                        }
+                                    Text {
+                                        text: "Your original files were not changed.";
+                                        font-size: 0.8rem;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
                                     }
                                 }
                             }
+
                         }
                     }
 
@@ -1147,108 +1318,12 @@ export component MainWindow inherits Window {
                             }
                     }
 
-                    // ---- Persistent status footer ----
-                    Card {
-                        height: root.show-log ? 282px : 142px;
-                        VerticalBox {
-                            padding: 12px;
-                            spacing: 9px;
-                            HorizontalBox {
-                                height: 38px;
-                                spacing: 10px;
-                                Image {
-                                    source: root.status-kind == StatusKind.ok
-                                        ? @image-url("assets/icons/check.svg")
-                                        : root.status-kind == StatusKind.needs_review || root.status-kind == StatusKind.failed
-                                            ? @image-url("assets/icons/alert.svg")
-                                            : @image-url("assets/icons/info.svg");
-                                    width: 18px;
-                                    height: 18px;
-                                    colorize: root.status-color;
-                                }
-                                Text {
-                                    text: root.status-text;
-                                    color: root.status-color;
-                                    font-size: 0.82rem;
-                                    height: 38px;
-                                    vertical-alignment: center;
-                                    wrap: word-wrap;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                                if root.is-running : AppButton {
-                                    label: "Cancel";
-                                    compact: true;
-                                    enabled: root.is-running;
-                                    clicked => { root.cancel-job(); }
-                                }
-                            }
-                            HorizontalBox {
-                                height: 24px;
-                                spacing: 10px;
-                                VerticalBox {
-                                    horizontal-stretch: 1;
-                                    alignment: LayoutAlignment.center;
-                                    ProgressBar {
-                                        value: root.progress;
-                                    }
-                                }
-                                Text {
-                                    text: Math.round(root.progress * 100) + "%";
-                                    width: 42px;
-                                    horizontal-alignment: right;
-                                    font-size: 0.72rem;
-                                    color: Theme.muted;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            HorizontalBox {
-                                height: 32px;
-                                spacing: 8px;
-                                AppButton {
-                                    label: root.show-log ? "Hide log" : "Show log";
-                                    compact: true;
-                                    ghost: true;
-                                    clicked => { root.show-log = !root.show-log; }
-                                }
-                                if root.show-log : AppButton {
-                                    label: "Clear log";
-                                    compact: true;
-                                    ghost: true;
-                                    enabled: root.log-text != "" && !root.is-running;
-                                    clicked => { root.clear-log(); }
-                                }
-                                Text {
-                                    text: root.is-running ? "Operation in progress..." : "Idle";
-                                    font-size: 0.72rem;
-                                    color: Theme.faint;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                            if root.show-log : Rectangle {
-                                height: 120px;
-                                border-radius: Theme.radius-sm;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                background: Theme.surface-2;
-                                ScrollView {
-                                    width: 100%;
-                                    height: 100%;
-                                    VerticalBox {
-                                        padding: 8px;
-                                        width: 100%;
-                                        Text {
-                                            text: root.log-text == "" ? "No log output yet." : root.log-text;
-                                            font-family: "Consolas";
-                                            font-size: 0.72rem;
-                                            color: Theme.muted;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    // Power-tab feedback stays inline; the main flow uses its state machine.
+                    if root.active-tab != 0 && root.status-text != "" : Text {
+                        text: root.status-text;
+                        font-size: 0.78rem;
+                        color: root.status-color;
+                        wrap: word-wrap;
                     }
                 }
             }
@@ -1258,16 +1333,16 @@ export component MainWindow inherits Window {
         if root.show-settings : Rectangle {
             x: 0;
             y: 0;
-            width: root.width;
-            height: root.height;
+            width: keys.width;
+            height: keys.height;
             background: Theme.backdrop;
             TouchArea { clicked => { } }
 
             settings-card := Rectangle {
-                x: (root.width - self.width) / 2;
-                y: (root.height - self.height) / 2;
-                width: min(720px, root.width - 32px);
-                height: min(root.height - 32px, 650px);
+                x: (keys.width - self.width) / 2;
+                y: (keys.height - self.height) / 2;
+                width: min(720px, keys.width - 32px);
+                height: min(keys.height - 32px, 650px);
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -1394,6 +1469,12 @@ export component MainWindow inherits Window {
                                 spacing: 10px;
                                 Rectangle { height: 1px; background: Theme.border; }
                                 SectionHeader { text: "ADVANCED"; height: 22px; vertical-alignment: center; }
+                                AppCheckBox {
+                                    text: "Overwrite the original subtitle instead of saving a new file";
+                                    checked <=> root.overwrite-input;
+                                    enabled: !root.is-running;
+                                    toggled => { root.settings-changed(); }
+                                }
                                 HorizontalBox {
                                     spacing: 14px;
                                     FormLabel { text: "Subtitle language (optional)"; width: 210px; }
@@ -1506,16 +1587,16 @@ export component MainWindow inherits Window {
         if root.show-about : Rectangle {
             x: 0;
             y: 0;
-            width: root.width;
-            height: root.height;
+            width: keys.width;
+            height: keys.height;
             background: Theme.backdrop;
             TouchArea { clicked => { } }
 
             Rectangle {
-                x: (root.width - self.width) / 2;
-                y: (root.height - self.height) / 2;
-                width: min(580px, root.width - 32px);
-                height: min(520px, root.height - 32px);
+                x: (keys.width - self.width) / 2;
+                y: (keys.height - self.height) / 2;
+                width: min(580px, keys.width - 32px);
+                height: min(520px, keys.height - 32px);
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
                 border-color: Theme.border;

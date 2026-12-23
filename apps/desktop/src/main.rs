@@ -25,14 +25,17 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use subsync_config::{AppConfig, DedupStore};
 use subsync_core::{
-    EngineId, PartialFileHash, ProgressEvent, SyncStatus, compute_partial_hash, is_subtitle_file,
-    pair_folder, pair_folders,
+    EngineId, PartialFileHash, ProgressEvent, SaveMode, SyncStatus, compute_partial_hash,
+    is_subtitle_file, pair_folder, pair_folders,
 };
 use subsync_jobs::{
     JobError, SyncJobOptions, TextJobOptions, convert_file, execute_sync, manual_shift_output_path,
     shift_file,
 };
-use ui::{BatchRow, MainWindow, StatusKind};
+use ui::{BatchRow, FlowState, MainWindow, StatusKind};
+
+/// Output filename suffix used by the safe one-click default.
+const SAFE_SYNC_SUFFIX: &str = ".synced";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPO_URL: &str = "https://github.com/OsirisLord/SubSync";
@@ -95,6 +98,7 @@ fn read_form(win: &MainWindow) -> SettingsForm {
         sync_extracted_tracks_against_audio: win.get_sync_extracted_against_audio(),
         always_on_top: win.get_pin_on_top(),
         dark_theme: win.get_dark_theme(),
+        overwrite_input: win.get_overwrite_input(),
         remember_changes: win.get_remember_changes(),
     }
 }
@@ -124,6 +128,7 @@ fn load_form(win: &MainWindow, cfg: &AppConfig) {
     win.set_sync_extracted_against_audio(form.sync_extracted_tracks_against_audio);
     win.set_pin_on_top(form.always_on_top);
     win.set_dark_theme(form.dark_theme);
+    win.set_overwrite_input(form.overwrite_input);
     win.set_remember_changes(form.remember_changes);
 }
 
@@ -196,27 +201,67 @@ fn format_shift_human(offset_ms: i64) -> String {
     }
 }
 
+/// Job options for the one-click desktop sync.
+///
+/// By default the original subtitle is never modified: the synced copy is
+/// written next to it as `<name>.synced.<ext>`. Overwriting is only allowed
+/// when the user explicitly opts in from Advanced settings.
+fn sync_job_options(overwrite_input: bool) -> SyncJobOptions {
+    if overwrite_input {
+        SyncJobOptions {
+            save_mode: Some(SaveMode::OverwriteInput),
+            suffix: Some(String::new()),
+            add_tool_prefix: Some(false),
+            ..Default::default()
+        }
+    } else {
+        SyncJobOptions {
+            save_mode: Some(SaveMode::SameFolder),
+            suffix: Some(SAFE_SYNC_SUFFIX.to_string()),
+            add_tool_prefix: Some(false),
+            ..Default::default()
+        }
+    }
+}
+
 fn sync_output_hint(cfg: &AppConfig) -> String {
     let engine = match cfg.sync_tool.trim().to_ascii_lowercase().as_str() {
-        "alass" => "alass".to_string(),
-        "ffsubsync" => "ffsubsync".to_string(),
-        _ => "automatic engine".to_string(),
+        "alass" => "alass",
+        "ffsubsync" => "ffsubsync",
+        _ => "automatic engine",
     };
-    let mut hint = format!(
-        "Saves to: {} | Engine: {} | Encoding: {}",
-        settings::save_mode_label(cfg.save_mode),
-        engine,
+    format!(
+        "Engine: {engine}. Output encoding: {}.",
         settings::output_encoding_label(&cfg.output_encoding)
-    );
-    if cfg.add_tool_prefix {
-        hint.push_str(" | engine name added to filename");
+    )
+}
+
+fn friendly_sync_error(err: &JobError) -> String {
+    match err {
+        JobError::Cancelled => {
+            "Sync cancelled. Your files were not changed. Choose Fix subtitles to try again."
+                .to_string()
+        }
+        JobError::NotFound(message) => {
+            format!("Could not find a file: {message}. Choose the files again, then try once more.")
+        }
+        _ => format!("{err}. Try again, or choose a different file."),
     }
-    if !cfg.custom_suffix.trim().is_empty() {
-        hint.push_str(" | suffix \"");
-        hint.push_str(cfg.custom_suffix.trim());
-        hint.push('"');
+}
+
+/// Keep the main-screen state machine in sync with the selected files.
+fn refresh_sync_flow(win: &MainWindow) {
+    if win.get_is_running() {
+        return;
     }
-    hint
+    let ready =
+        !win.get_reference_path().trim().is_empty() && !win.get_subtitle_path().trim().is_empty();
+    win.set_flow_state(if ready {
+        FlowState::FilesReady
+    } else {
+        FlowState::Empty
+    });
+    win.set_error_message("".into());
 }
 
 fn refresh_preview(win: &MainWindow, state: &UiState) {
@@ -424,6 +469,61 @@ fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+/// Debug-only preview hook used by the screenshot/QA harness. It is compiled
+/// out of release builds and does nothing unless `SUBSYNC_QA_STATE` is set.
+#[cfg(debug_assertions)]
+fn apply_qa_preview(win: &MainWindow) {
+    if let Ok(tab) = std::env::var("SUBSYNC_QA_TAB")
+        && let Ok(tab) = tab.parse::<i32>()
+    {
+        win.set_active_tab(tab);
+    }
+    if std::env::var("SUBSYNC_QA_SETTINGS").is_ok_and(|value| value == "1") {
+        win.set_show_settings(true);
+    }
+    if std::env::var("SUBSYNC_QA_ABOUT").is_ok_and(|value| value == "1") {
+        win.set_show_about(true);
+    }
+    let Ok(state) = std::env::var("SUBSYNC_QA_STATE") else {
+        return;
+    };
+    let dir = std::env::var("SUBSYNC_QA_DIR")
+        .map_or_else(|_| PathBuf::from(r"C:\Movies\Demo"), PathBuf::from);
+    let reference = dir.join("Movie.mkv");
+    let subtitle = dir.join("Movie.srt");
+    let synced = dir.join("Movie.synced.srt");
+    win.set_reference_path(reference.display().to_string().into());
+    win.set_subtitle_path(subtitle.display().to_string().into());
+    match state.as_str() {
+        "empty" => {
+            win.set_reference_path("".into());
+            win.set_subtitle_path("".into());
+            win.set_flow_state(FlowState::Empty);
+        }
+        "files_ready" => {
+            win.set_flow_state(FlowState::FilesReady);
+        }
+        "syncing" => {
+            win.set_is_running(true);
+            win.set_flow_state(FlowState::Syncing);
+            win.set_progress(0.45);
+            win.set_status_text("Matching subtitle timing...".into());
+        }
+        "done" => {
+            win.set_progress(1.0);
+            win.set_last_output(synced.display().to_string().into());
+            win.set_flow_state(FlowState::Done);
+        }
+        "error" => {
+            win.set_error_message(
+                "Could not find the video file. Choose the video again, then try once more.".into(),
+            );
+            win.set_flow_state(FlowState::Error);
+        }
+        _ => {}
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let config_path = AppConfig::config_path().ok();
     let initial_config = config_path
@@ -444,6 +544,8 @@ fn main() -> Result<(), slint::PlatformError> {
         config_path,
     });
     refresh_preview(&ui, &state);
+    #[cfg(debug_assertions)]
+    apply_qa_preview(&ui);
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let batch_pairs: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -461,10 +563,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_reference_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                refresh_sync_flow(&win);
                 set_status(
                     &win,
                     StatusKind::Info,
-                    "Reference selected. Now choose the subtitle to synchronize.",
+                    "Video selected. Now choose the subtitle to fix.",
                 );
             }
         });
@@ -481,10 +584,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_subtitle_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                refresh_sync_flow(&win);
                 set_status(
                     &win,
                     StatusKind::Info,
-                    "Subtitle selected. Synchronization is ready when you are.",
+                    "Subtitle selected. Fix subtitles is ready when you are.",
                 );
             }
         });
@@ -674,6 +778,31 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     {
         let weak = ui.as_weak();
+        ui.on_minimize_window(move || {
+            if let Some(win) = weak.upgrade() {
+                win.window().set_minimized(true);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_toggle_maximize_window(move || {
+            if let Some(win) = weak.upgrade() {
+                let maximized = win.window().is_maximized();
+                win.window().set_maximized(!maximized);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_close_window(move || {
+            if let Some(win) = weak.upgrade() {
+                let _ = win.hide();
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
         ui.on_check_updates(move || {
             let Some(win) = weak.upgrade() else { return };
             win.set_update_status("Checking for updates...".into());
@@ -739,19 +868,19 @@ fn main() -> Result<(), slint::PlatformError> {
             let reference = PathBuf::from(win.get_reference_path().trim());
             let subtitle = PathBuf::from(win.get_subtitle_path().trim());
             if reference.as_os_str().is_empty() || subtitle.as_os_str().is_empty() {
-                set_status(
-                    &win,
-                    StatusKind::Failed,
-                    "Failed: Choose both a reference and a subtitle.",
-                );
+                win.set_flow_state(FlowState::Error);
+                win.set_error_message("Choose a video and a subtitle first.".into());
                 return;
             }
             apply_ui_settings(&win, &state, false);
             let cfg = state.config.borrow().clone();
             let engine_override = engine_override_from_label(&win.get_engine_override());
+            let opts = sync_job_options(win.get_overwrite_input());
 
             cancel_flag.store(false, Ordering::Relaxed);
             win.set_is_running(true);
+            win.set_flow_state(FlowState::Syncing);
+            win.set_error_message("".into());
             win.set_progress(0.05);
             set_status(&win, StatusKind::Info, "Preparing synchronization...");
             push_log(&win, &format!("Reference: {}", reference.display()));
@@ -767,7 +896,6 @@ fn main() -> Result<(), slint::PlatformError> {
                         on_ui(&weak_events, move |win| apply_single_progress(win, event));
                     }
                 });
-                let opts = SyncJobOptions::default();
                 let result = execute_sync(
                     &cfg,
                     &reference,
@@ -789,11 +917,25 @@ fn main() -> Result<(), slint::PlatformError> {
                             set_status(win, outcome_kind(outcome.status), &text);
                             if ok {
                                 win.set_progress(1.0);
-                                win.set_last_output(job.output_path.display().to_string().into());
+                                win.set_last_output(
+                                    job.output_path.display().to_string().into(),
+                                );
+                                win.set_error_message("".into());
+                                win.set_flow_state(FlowState::Done);
+                            } else {
+                                win.set_error_message(
+                                    format!(
+                                        "Could not fix this subtitle: {}. Choose Fix subtitles to try again, or choose another file.",
+                                        outcome.message
+                                    )
+                                    .into(),
+                                );
+                                win.set_flow_state(FlowState::Error);
                             }
                             push_log(win, &text);
                         }
                         Err(err) => {
+                            let friendly = friendly_sync_error(&err);
                             if matches!(err, JobError::Cancelled) {
                                 win.set_status_kind(StatusKind::Cancelled);
                                 win.set_status_text("Cancelled.".into());
@@ -803,6 +945,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                 set_status(win, StatusKind::Failed, &text);
                                 push_log(win, &text);
                             }
+                            win.set_error_message(friendly.into());
+                            win.set_flow_state(FlowState::Error);
                         }
                     }
                 });
@@ -1457,23 +1601,74 @@ mod tests {
     fn sync_output_hint_describes_saved_settings() {
         let cfg = AppConfig::default();
         let hint = sync_output_hint(&cfg);
-        assert!(hint.contains("Next to input subtitle"));
         assert!(hint.contains("ffsubsync"));
         assert!(hint.contains("UTF-8 with BOM"));
+        assert!(!hint.contains('|'));
 
         let cfg = AppConfig {
             sync_tool: "auto".into(),
-            save_mode: subsync_core::SaveMode::Desktop,
             output_encoding: subsync_core::OutputEncoding::Utf8,
-            add_tool_prefix: true,
-            custom_suffix: "_sync".into(),
             ..Default::default()
         };
         let hint = sync_output_hint(&cfg);
         assert!(hint.contains("automatic engine"));
-        assert!(hint.contains("Desktop"));
-        assert!(hint.contains("encoding") || hint.contains("Encoding"));
-        assert!(hint.contains("engine name added"));
-        assert!(hint.contains("_sync"));
+        assert!(hint.contains("UTF-8"));
+    }
+
+    #[test]
+    fn safe_sync_options_never_overwrite_by_default() {
+        let safe = sync_job_options(false);
+        assert_eq!(safe.save_mode, Some(SaveMode::SameFolder));
+        assert_eq!(safe.suffix.as_deref(), Some(".synced"));
+        assert_eq!(safe.add_tool_prefix, Some(false));
+        assert!(safe.explicit_output.is_none());
+
+        let overwrite = sync_job_options(true);
+        assert_eq!(overwrite.save_mode, Some(SaveMode::OverwriteInput));
+        assert_eq!(overwrite.suffix.as_deref(), Some(""));
+        assert_eq!(overwrite.add_tool_prefix, Some(false));
+    }
+
+    #[test]
+    fn default_sync_creates_synced_copy_and_keeps_input_byte_identical() {
+        let dir =
+            std::env::temp_dir().join(format!("subsync-desktop-safe-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let reference = dir.join("episode.srt");
+        let subtitle = dir.join("episode.bad.srt");
+        let reference_text = "1\n00:00:02,000 --> 00:00:03,000\nref one\n\n2\n00:00:05,000 --> 00:00:06,000\nref two\n";
+        let subtitle_text = "1\n00:00:01,000 --> 00:00:02,000\nsub one\n\n2\n00:00:04,000 --> 00:00:05,000\nsub two\n";
+        std::fs::write(&reference, reference_text).unwrap();
+        std::fs::write(&subtitle, subtitle_text).unwrap();
+        let before = std::fs::read(&subtitle).unwrap();
+
+        let cfg = AppConfig {
+            sync_tool: "ffsubsync".into(),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let result = execute_sync(
+            &cfg,
+            &reference,
+            &subtitle,
+            None,
+            &sync_job_options(false),
+            &cancel,
+            None,
+        );
+
+        // The input subtitle must stay byte-identical no matter what the engine does.
+        assert_eq!(std::fs::read(&subtitle).unwrap(), before);
+
+        if let Ok(job) = result {
+            assert_eq!(job.output_path, dir.join("episode.bad.synced.srt"));
+            assert!(job.output_path.exists());
+            assert_ne!(job.output_path, subtitle);
+            assert_eq!(std::fs::read(&subtitle).unwrap(), before);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

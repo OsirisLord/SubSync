@@ -160,6 +160,7 @@ pub struct SettingsForm {
     pub sync_extracted_tracks_against_audio: bool,
     pub always_on_top: bool,
     pub dark_theme: bool,
+    pub overwrite_input: bool,
     pub remember_changes: bool,
 }
 
@@ -193,6 +194,7 @@ impl SettingsForm {
             sync_extracted_tracks_against_audio: cfg.sync_extracted_tracks_against_audio,
             always_on_top: cfg.always_on_top,
             dark_theme: cfg.dark_theme,
+            overwrite_input: cfg.save_mode == SaveMode::OverwriteInput,
             remember_changes: cfg.remember_changes,
         }
     }
@@ -203,7 +205,14 @@ impl SettingsForm {
         cfg.output_encoding = parse_output_encoding(&self.output_encoding);
         cfg.encoding_override = trimmed_option(&self.encoding_override);
         cfg.language_hint = trimmed_option(&self.language_hint);
-        cfg.save_mode = parse_save_mode(&self.save_mode);
+        cfg.save_mode = if self.overwrite_input {
+            SaveMode::OverwriteInput
+        } else {
+            match parse_save_mode(&self.save_mode) {
+                SaveMode::OverwriteInput => SaveMode::SameFolder,
+                mode => mode,
+            }
+        };
         cfg.destination_folder = trimmed_option(&self.destination_folder);
         cfg.custom_suffix.clone_from(&self.custom_suffix);
         cfg.add_tool_prefix = self.add_tool_prefix;
@@ -285,6 +294,7 @@ mod tests {
             remember_changes: false,
             ..Default::default()
         };
+        // Non-overwrite save modes round-trip; overwrite is driven by the opt-in flag.
         let form = SettingsForm::from_config(&cfg);
         let mut applied = AppConfig::default();
         form.apply_to_config(&mut applied);
@@ -318,6 +328,30 @@ mod tests {
         assert!(!applied.dark_theme);
         assert_eq!(applied.theme, "light");
         assert!(!applied.remember_changes);
+    }
+
+    #[test]
+    fn overwrite_input_is_explicit_opt_in() {
+        let base = AppConfig {
+            save_mode: SaveMode::OverwriteInput,
+            ..Default::default()
+        };
+        let form = SettingsForm::from_config(&base);
+        assert!(form.overwrite_input);
+
+        let plain = AppConfig {
+            save_mode: SaveMode::SameFolder,
+            ..Default::default()
+        };
+        let mut applied = plain.clone();
+        SettingsForm::from_config(&plain).apply_to_config(&mut applied);
+        assert_eq!(applied.save_mode, SaveMode::SameFolder);
+
+        let mut overwritten = plain;
+        let mut form = SettingsForm::from_config(&overwritten);
+        form.overwrite_input = true;
+        form.apply_to_config(&mut overwritten);
+        assert_eq!(overwritten.save_mode, SaveMode::OverwriteInput);
     }
 
     #[test]
