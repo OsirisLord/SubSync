@@ -93,30 +93,35 @@ fn install_locked(current: &str, app_exe: &Path, install_dir: &Path) -> Result<(
     let temp_dir = std::env::temp_dir().join("SubSync").join("updates");
     let installer =
         download_verified_installer(&release, &temp_dir).map_err(|err| err.to_string())?;
+    let work_dir = installer.parent().map(Path::to_path_buf);
     let log_path = temp_dir.join(format!("install-{}.log", std::process::id()));
-    let mut command = silent_command(&installer);
-    command
-        .args([
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-            "/RESTARTAPPLICATIONS",
-        ])
-        .arg(format!("/DIR={}", install_dir.display()))
-        .arg(format!("/LOG={}", log_path.display()));
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("verified installer could not be started: {err}"))?;
-    let status = child
-        .wait()
-        .map_err(|err| format!("verified installer did not finish cleanly: {err}"))?;
-    if !status.success() {
-        return Err(format!("verified installer exited with status {status}"));
-    }
-    if let Some(work_dir) = installer.parent() {
+    let result = (|| -> Result<(), String> {
+        let mut command = silent_command(&installer);
+        command
+            .args([
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CLOSEAPPLICATIONS",
+                "/RESTARTAPPLICATIONS",
+            ])
+            .arg(format!("/DIR={}", install_dir.display()))
+            .arg(format!("/LOG={}", log_path.display()));
+        let mut child = command
+            .spawn()
+            .map_err(|err| format!("verified installer could not be started: {err}"))?;
+        let status = child
+            .wait()
+            .map_err(|err| format!("verified installer did not finish cleanly: {err}"))?;
+        if !status.success() {
+            return Err(format!("verified installer exited with status {status}"));
+        }
+        Ok(())
+    })();
+    if let Some(work_dir) = work_dir {
         let _ = std::fs::remove_dir_all(work_dir);
     }
+    result?;
     println!("Installed verified update to {}.", release.tag);
     let _ = app_exe;
     Ok(())

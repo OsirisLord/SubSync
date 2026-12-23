@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 SubSync Contributors
+# Provenance: original - architecture engine adapters (see individual source headers)
+
 [package]
 name = "subsync-engines"
 version.workspace = true

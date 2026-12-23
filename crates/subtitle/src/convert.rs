@@ -188,16 +188,18 @@ fn parse_microdvd_cues(text: &str) -> Vec<SubtitleCue> {
         let Some(caps) = re.captures(trimmed) else {
             continue;
         };
-        let start_f: i64 = caps[1].parse().unwrap_or(0);
-        let end_f: i64 = caps[2].parse().unwrap_or(0);
+        let (Ok(start_f), Ok(end_f)) = (caps[1].parse::<i64>(), caps[2].parse::<i64>()) else {
+            continue;
+        };
         let body = &caps[3];
         if idx == 0
             && start_f == end_f
             && (start_f == 0 || start_f == 1)
             && let Ok(parsed) = body.trim().parse::<f64>()
-            && parsed > 0.0
         {
-            fps = parsed;
+            if parsed.is_finite() && parsed > 0.0 && parsed <= 10_000.0 {
+                fps = parsed;
+            }
             continue;
         }
         let start_ms = (start_f as f64 * 1000.0 / fps).round() as i64;
@@ -253,11 +255,22 @@ fn parse_stl_time(value: &str) -> Option<i64> {
     if parts.len() != 4 {
         return None;
     }
-    let h: i64 = parts[0].parse().ok()?;
-    let m: i64 = parts[1].parse().ok()?;
-    let s: i64 = parts[2].parse().ok()?;
-    let f: i64 = parts[3].parse().ok()?;
-    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + (f * 1_000) / 30)
+    let (Ok(h), Ok(m), Ok(s), Ok(f)) = (
+        parts[0].parse::<i64>(),
+        parts[1].parse::<i64>(),
+        parts[2].parse::<i64>(),
+        parts[3].parse::<i64>(),
+    ) else {
+        return None;
+    };
+    if h < 0 || m < 0 || s < 0 || f < 0 {
+        return None;
+    }
+    let frame_ms = f.checked_mul(1_000)? / 30;
+    h.checked_mul(3_600_000)?
+        .checked_add(m.checked_mul(60_000)?)?
+        .checked_add(s.checked_mul(1_000)?)?
+        .checked_add(frame_ms)
 }
 
 fn parse_stl_cues(text: &str) -> Vec<SubtitleCue> {
@@ -324,7 +337,9 @@ fn parse_smi_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
             .map_or(text.len(), |(_, next_start, _)| *next_start);
         let end_ms = headers
             .get(i + 1)
-            .map_or(start_ms + 5000, |(next_start, _, _)| *next_start);
+            .map_or(start_ms.saturating_add(5000), |(next_start, _, _)| {
+                *next_start
+            });
         let block = &text[*body_start..body_end];
         let trimmed_block = block.trim();
         if trimmed_block.is_empty() || trimmed_block == "&nbsp;" {
@@ -388,42 +403,49 @@ fn ttml_tick_rate(doc: &roxmltree::Document<'_>) -> f64 {
             name == "tickRate" || name.ends_with(":tickRate")
         })
         .and_then(|attr| attr.value().trim().parse::<f64>().ok())
-        .filter(|v| *v > 0.0)
+        .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(1.0)
+}
+
+fn ttml_f64_ms(value: f64) -> Option<i64> {
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.round() as i64)
 }
 
 fn parse_ttml_time(val: &str, tick_rate: f64) -> Option<i64> {
     let v = val.trim();
     if let Some(num) = v.strip_suffix("ms") {
-        return num.trim().parse::<f64>().ok().map(|x| x.round() as i64);
+        return num.trim().parse::<f64>().ok().and_then(ttml_f64_ms);
     }
     if let Some(num) = v.strip_suffix('s') {
         return num
             .trim()
             .parse::<f64>()
             .ok()
-            .map(|x| (x * 1000.0).round() as i64);
+            .and_then(|x| ttml_f64_ms(x * 1000.0));
     }
     if let Some(num) = v.strip_suffix('m') {
         return num
             .trim()
             .parse::<f64>()
             .ok()
-            .map(|x| (x * 60_000.0).round() as i64);
+            .and_then(|x| ttml_f64_ms(x * 60_000.0));
     }
     if let Some(num) = v.strip_suffix('h') {
         return num
             .trim()
             .parse::<f64>()
             .ok()
-            .map(|x| (x * 3_600_000.0).round() as i64);
+            .and_then(|x| ttml_f64_ms(x * 3_600_000.0));
     }
     if let Some(num) = v.strip_suffix('t') {
         return num
             .trim()
             .parse::<f64>()
             .ok()
-            .map(|x| (x * 1000.0 / tick_rate).round() as i64);
+            .and_then(|x| ttml_f64_ms(x * 1000.0 / tick_rate));
     }
     if v.matches(':').count() == 3 {
         let parts: Vec<&str> = v.split(':').collect();
@@ -432,15 +454,21 @@ fn parse_ttml_time(val: &str, tick_rate: f64) -> Option<i64> {
             let m: i64 = parts[1].parse().ok()?;
             let s: i64 = parts[2].parse().ok()?;
             let frames: f64 = parts[3].parse().ok()?;
-            return Some(
-                h * 3_600_000 + m * 60_000 + s * 1_000 + (frames / 25.0 * 1000.0).round() as i64,
-            );
+            if h < 0 || m < 0 || s < 0 {
+                return None;
+            }
+            let frame_ms = ttml_f64_ms(frames / 25.0 * 1000.0)?;
+            return h
+                .checked_mul(3_600_000)?
+                .checked_add(m.checked_mul(60_000)?)?
+                .checked_add(s.checked_mul(1_000)?)?
+                .checked_add(frame_ms);
         }
     }
     if v.contains(':') {
         return parse_hms_ms(v);
     }
-    v.parse::<f64>().ok().map(|x| (x * 1000.0).round() as i64)
+    v.parse::<f64>().ok().and_then(|x| ttml_f64_ms(x * 1000.0))
 }
 
 fn parse_ttml_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
@@ -464,9 +492,9 @@ fn parse_ttml_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
             .or_else(|| {
                 node.attribute("dur")
                     .and_then(|v| parse_ttml_time(v, tick_rate))
-                    .map(|d| begin + d)
+                    .map(|d| begin.saturating_add(d))
             })
-            .unwrap_or(begin + 2000);
+            .unwrap_or(begin.saturating_add(2000));
         let mut body = String::new();
         for child in node.descendants() {
             if child.is_text() {
@@ -497,6 +525,8 @@ fn parse_ttml_cues(text: &str) -> Result<Vec<SubtitleCue>, SubtitleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shift::parse_ass_time;
+    use proptest::prelude::*;
 
     #[test]
     fn converts_ass_skipping_comments_and_override_tags() {
@@ -573,5 +603,77 @@ mod tests {
         assert!(srt.contains("00:00:01,001 --> 00:00:03,003\nTicks"));
         assert!(srt.contains("00:00:04,500 --> 00:00:05,250\nOffsets"));
         assert!(srt.contains("00:00:01,000 --> 00:00:03,000\nDuration"));
+    }
+
+    #[test]
+    fn malformed_and_overflowing_timestamps_do_not_panic() {
+        // Huge components must fail cleanly rather than overflowing i64.
+        assert!(parse_cues("00:00:01,000 --> 00:00:02,000\nHi\n", SubtitleFormat::Srt).is_ok());
+        assert_eq!(parse_hms_ms("999999999999999999:00:00,000"), None);
+        assert_eq!(parse_hms_ms("00:999999999999999999:00,000"), None);
+        assert_eq!(parse_hms_ms("-1:00:00,000"), None);
+        assert_eq!(parse_hms_ms("00:00:01,12a"), None);
+        assert_eq!(parse_ass_time("999999999999999999:00:00.00"), None);
+        assert_eq!(parse_ass_time("0:00:01.123.4"), None);
+
+        // STL with overflowing hours is skipped instead of panicking.
+        let stl = "999999999999999999:00:00:00,999999999999999999:00:00:01,Skipped\n00:00:01:00,00:00:02:00,Kept\n";
+        let cues = parse_cues(stl, SubtitleFormat::Stl).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Kept");
+
+        // MicroDVD headers with non-finite/absurd fps are ignored safely.
+        let sub = "{1}{1}inf\n{25}{50}Hello\n";
+        let cues = parse_cues(sub, SubtitleFormat::Sub).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Hello");
+        assert!(cues[0].start_ms > 0);
+        let sub = "{1}{1}0.0001\n{1}{1}Hello\n";
+        let cues = parse_cues(sub, SubtitleFormat::Sub).unwrap();
+        assert_eq!(cues.len(), 1);
+
+        // SMI timestamps near i64::MAX saturate instead of panicking.
+        let smi = "<SAMI><SYNC Start=9223372036854775807><P>Edge</P></SYNC></SAMI>";
+        let cues = parse_cues(smi, SubtitleFormat::Smi).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].start_ms, i64::MAX);
+        assert_eq!(cues[0].end_ms, i64::MAX);
+
+        // TTML non-finite values are skipped and durations saturate.
+        let xml = r#"<tt xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ttp:tickRate="0"><body><div>
+            <p begin="nanms" end="infms">Bad</p>
+            <p begin="1e30h" dur="1e30h">Huge</p>
+        </div></body></tt>"#;
+        let cues = parse_cues(xml, SubtitleFormat::Ttml).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Huge");
+        assert!(cues[0].start_ms > 0);
+        assert_eq!(cues[0].end_ms, i64::MAX);
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_text_never_panics_in_any_parser(text in ".{0,2000}") {
+            for format in [
+                SubtitleFormat::Srt,
+                SubtitleFormat::Vtt,
+                SubtitleFormat::Ass,
+                SubtitleFormat::Ssa,
+                SubtitleFormat::Sub,
+                SubtitleFormat::Sbv,
+                SubtitleFormat::Stl,
+                SubtitleFormat::Smi,
+                SubtitleFormat::Ttml,
+                SubtitleFormat::Dfxp,
+                SubtitleFormat::Itt,
+            ] {
+                let parsed = parse_cues(&text, format);
+                if let Ok(cues) = parsed {
+                    let rendered = render_srt(&cues);
+                    prop_assert!(rendered.len() >= cues.len());
+                }
+                let _ = convert_to_srt(&text, format);
+            }
+        }
     }
 }

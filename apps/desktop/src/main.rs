@@ -54,10 +54,10 @@ struct UiState {
 
 impl UiState {
     fn save_if_enabled(&self) {
-        if let Some(path) = self.config_path.as_deref() {
-            if let Err(err) = self.config.borrow().save_to(path) {
-                eprintln!("warning: failed to save config: {err}");
-            }
+        if let Some(path) = self.config_path.as_deref()
+            && let Err(err) = self.config.borrow().save_to(path)
+        {
+            eprintln!("warning: failed to save config: {err}");
         }
     }
 }
@@ -143,6 +143,129 @@ fn apply_ui_settings(win: &MainWindow, state: &UiState, force_save: bool) {
 fn set_status(win: &MainWindow, kind: StatusKind, text: &str) {
     win.set_status_kind(kind);
     win.set_status_text(text.into());
+}
+
+/// Parse a user-entered shift in seconds (fractional milliseconds allowed) to
+/// integer milliseconds. Negative values move subtitles earlier.
+fn parse_shift_seconds(raw: &str) -> Result<i64, String> {
+    let trimmed = raw.trim().replace(',', ".");
+    if trimmed.is_empty() {
+        return Err("Enter how many seconds to shift by (for example -1.5 or 0.25).".into());
+    }
+    let seconds: f64 = trimmed
+        .parse()
+        .map_err(|_| "Shift must be a number of seconds, such as -1.5 or 0.25.".to_string())?;
+    if !seconds.is_finite() {
+        return Err("Shift must be a finite number of seconds.".into());
+    }
+    if seconds.abs() > 31_536_000.0 {
+        return Err("Shift is too large; use at most one year (31536000 seconds).".into());
+    }
+    Ok((seconds * 1000.0).round() as i64)
+}
+
+fn trim_fixed3(value: f64) -> String {
+    let mut text = format!("{value:.3}");
+    while text.contains('.') && text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    if text == "-0" {
+        return "0".into();
+    }
+    text
+}
+
+fn format_shift_seconds_value(seconds: f64) -> String {
+    let rounded = (seconds * 1000.0).round() / 1000.0;
+    trim_fixed3(rounded)
+}
+
+fn format_shift_human(offset_ms: i64) -> String {
+    let seconds = offset_ms as f64 / 1000.0;
+    let mut text = trim_fixed3(seconds);
+    if offset_ms > 0 {
+        text.insert(0, '+');
+    }
+    if offset_ms % 1000 == 0 {
+        format!("{text} s")
+    } else {
+        format!("{text} s ({offset_ms:+} ms)")
+    }
+}
+
+fn sync_output_hint(cfg: &AppConfig) -> String {
+    let engine = match cfg.sync_tool.trim().to_ascii_lowercase().as_str() {
+        "alass" => "alass".to_string(),
+        "ffsubsync" => "ffsubsync".to_string(),
+        _ => "automatic engine".to_string(),
+    };
+    let mut hint = format!(
+        "Saves to: {} | Engine: {} | Encoding: {}",
+        settings::save_mode_label(cfg.save_mode),
+        engine,
+        settings::output_encoding_label(&cfg.output_encoding)
+    );
+    if cfg.add_tool_prefix {
+        hint.push_str(" | engine name added to filename");
+    }
+    if !cfg.custom_suffix.trim().is_empty() {
+        hint.push_str(" | suffix \"");
+        hint.push_str(cfg.custom_suffix.trim());
+        hint.push('"');
+    }
+    hint
+}
+
+fn refresh_preview(win: &MainWindow, state: &UiState) {
+    let cfg = state.config.borrow().clone();
+    win.set_sync_output_hint(sync_output_hint(&cfg).into());
+
+    let shift_path = win.get_shift_subtitle_path().trim().to_string();
+    let shift_preview = if shift_path.is_empty() {
+        String::new()
+    } else {
+        match parse_shift_seconds(&win.get_shift_seconds()) {
+            Ok(offset_ms) => {
+                let output = manual_shift_output_path(
+                    &cfg,
+                    Path::new(&shift_path),
+                    offset_ms,
+                    cfg.add_ms_prefix,
+                    None,
+                    None,
+                );
+                format!("Shifted copy: {}", output.display())
+            }
+            Err(message) => format!("Shift: {message}"),
+        }
+    };
+    win.set_shift_output_preview(shift_preview.into());
+
+    let convert_path = win.get_convert_subtitle_path().trim().to_string();
+    let convert_preview = if convert_path.is_empty() {
+        String::new()
+    } else if Path::new(&convert_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
+    {
+        "This file is already an SRT subtitle; choose another format.".to_string()
+    } else {
+        let path = Path::new(&convert_path);
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("subtitle");
+        format!(
+            "Converted file: {}",
+            parent.join(format!("{stem}.srt")).display()
+        )
+    };
+    win.set_convert_output_preview(convert_preview.into());
 }
 
 fn push_log(win: &MainWindow, line: &str) {
@@ -320,6 +443,7 @@ fn main() -> Result<(), slint::PlatformError> {
         config: RefCell::new(initial_config.clone()),
         config_path,
     });
+    refresh_preview(&ui, &state);
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let batch_pairs: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
 
@@ -377,6 +501,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_shift_subtitle_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                refresh_preview(&win, &state);
                 set_status(
                     &win,
                     StatusKind::Info,
@@ -397,6 +522,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(path) = dialog.pick_file() {
                 win.set_convert_subtitle_path(path.display().to_string().into());
                 remember_last_dir(&state, &path);
+                refresh_preview(&win, &state);
                 set_status(
                     &win,
                     StatusKind::Info,
@@ -489,6 +615,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 win.set_destination_folder(dir.display().to_string().into());
                 apply_ui_settings(&win, &state, false);
+                refresh_preview(&win, &state);
                 set_status(
                     &win,
                     StatusKind::Info,
@@ -505,6 +632,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 win.set_manual_destination_folder(dir.display().to_string().into());
                 apply_ui_settings(&win, &state, false);
+                refresh_preview(&win, &state);
                 set_status(&win, StatusKind::Info, "Manual shift destination updated.");
             }
         });
@@ -517,6 +645,16 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_settings_changed(move || {
             if let Some(win) = weak.upgrade() {
                 apply_ui_settings(&win, &state, false);
+                refresh_preview(&win, &state);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_refresh_preview(move || {
+            if let Some(win) = weak.upgrade() {
+                refresh_preview(&win, &state);
             }
         });
     }
@@ -544,7 +682,7 @@ fn main() -> Result<(), slint::PlatformError> {
             thread::spawn(move || {
                 let message = match updates::fetch_latest_release() {
                     Ok(release) if updates::is_newer(&release.tag, &current) => format!(
-                        "Update available: {}. Use Download and install update to verify and install it.",
+                        "Update available: {}. Open About and choose Install update to verify and install it.",
                         release.tag
                     ),
                     Ok(_) => format!("You are up to date ({current})."),
@@ -676,6 +814,24 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let weak = ui.as_weak();
         let state = Rc::clone(&state);
+        ui.on_nudge_shift(move |delta| {
+            if let Some(win) = weak.upgrade() {
+                let current = win
+                    .get_shift_seconds()
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(0.0);
+                let updated = format_shift_seconds_value(current + f64::from(delta));
+                win.set_shift_seconds(updated.into());
+                refresh_preview(&win, &state);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
         let cancel_flag = Arc::clone(&cancel_flag);
         ui.on_start_shift(move || {
             let Some(win) = weak.upgrade() else { return };
@@ -684,28 +840,25 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let subtitle = PathBuf::from(win.get_shift_subtitle_path().trim());
             if subtitle.as_os_str().is_empty() {
-                set_status(&win, StatusKind::Failed, "Failed: Choose a subtitle to shift.");
-                return;
-            }
-            let offset_text = win.get_shift_offset().trim().to_string();
-            let Ok(offset_ms) = offset_text.parse::<i64>() else {
                 set_status(
                     &win,
                     StatusKind::Failed,
-                    "Failed: Shift must be a whole number of milliseconds (for example -1500 or 250).",
+                    "Failed: Choose a subtitle to shift.",
                 );
                 return;
+            }
+            let offset_ms = match parse_shift_seconds(&win.get_shift_seconds()) {
+                Ok(offset_ms) => offset_ms,
+                Err(message) => {
+                    set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
+                    return;
+                }
             };
+            let shift_label = format_shift_human(offset_ms);
             apply_ui_settings(&win, &state, false);
             let cfg = state.config.borrow().clone();
-            let output = manual_shift_output_path(
-                &cfg,
-                &subtitle,
-                offset_ms,
-                cfg.add_ms_prefix,
-                None,
-                None,
-            );
+            let output =
+                manual_shift_output_path(&cfg, &subtitle, offset_ms, cfg.add_ms_prefix, None, None);
 
             cancel_flag.store(false, Ordering::Relaxed);
             win.set_is_running(true);
@@ -713,7 +866,7 @@ fn main() -> Result<(), slint::PlatformError> {
             set_status(
                 &win,
                 StatusKind::Info,
-                &format!("Shifting {offset_ms:+} ms..."),
+                &format!("Shifting by {shift_label}..."),
             );
 
             let weak_final = weak.clone();
@@ -726,13 +879,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok(res) => {
                             win.set_progress(1.0);
                             let text = format!(
-                                "Done: Shifted {offset_ms:+} ms -> {}",
+                                "Done: Shifted by {shift_label} -> {}",
                                 res.output_path.display()
                             );
                             set_status(win, StatusKind::Ok, &text);
-                            win.set_last_output(
-                                res.output_path.display().to_string().into(),
-                            );
+                            win.set_last_output(res.output_path.display().to_string().into());
                             push_log(win, &text);
                         }
                         Err(err) => {
@@ -762,6 +913,18 @@ fn main() -> Result<(), slint::PlatformError> {
                     &win,
                     StatusKind::Failed,
                     "Failed: Choose a subtitle to convert.",
+                );
+                return;
+            }
+            if subtitle
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
+            {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: This file is already an SRT subtitle; choose another format.",
                 );
                 return;
             }
@@ -983,9 +1146,9 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
 
-                    if skip && reference_is_media {
-                        if let Some(hash) = fingerprint.as_ref() {
-                            if store.contains(hash) {
+                    if skip && reference_is_media
+                        && let Some(hash) = fingerprint.as_ref()
+                            && store.contains(hash) {
                                 skipped_count += 1;
                                 update_batch_row(
                                     &weak_final,
@@ -1008,8 +1171,6 @@ fn main() -> Result<(), slint::PlatformError> {
                                 });
                                 continue;
                             }
-                        }
-                    }
 
                     let opts = SyncJobOptions {
                         output_dir: output_dir.clone(),
@@ -1234,29 +1395,85 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         let current = VERSION.to_string();
         thread::spawn(move || {
-            if let Ok(release) = updates::fetch_latest_release() {
-                if updates::is_newer(&release.tag, &current) {
-                    let status_line = format!(
-                        "Update available: {}. Open About to download and install it.",
+            if let Ok(release) = updates::fetch_latest_release()
+                && updates::is_newer(&release.tag, &current)
+            {
+                let status_line = format!(
+                    "Update available: {}. Open About to download and install it.",
+                    release.tag
+                );
+                on_ui(&weak, move |win| {
+                    let update_line = format!(
+                        "Update available: {}. The installer is checksum-verified before it runs.",
                         release.tag
                     );
-                    on_ui(&weak, move |win| {
-                        let update_line = format!(
-                            "Update available: {}. The installer is checksum-verified before it runs.",
-                            release.tag
-                        );
-                        win.set_update_status(update_line.into());
-                        if !win.get_is_running() {
-                            win.set_status_kind(StatusKind::Info);
-                            win.set_status_text(status_line.into());
-                            push_log(win, &format!("Update available: {}", release.tag));
-                        }
-                    });
-                }
+                    win.set_update_status(update_line.into());
+                    if !win.get_is_running() {
+                        win.set_status_kind(StatusKind::Info);
+                        win.set_status_text(status_line.into());
+                        push_log(win, &format!("Update available: {}", release.tag));
+                    }
+                });
             }
         });
     }
 
     let _ = &cancel_flag;
     ui.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_seconds_parser_accepts_fractional_and_rejects_bad_input() {
+        assert_eq!(parse_shift_seconds("1.5"), Ok(1500));
+        assert_eq!(parse_shift_seconds("-0.25"), Ok(-250));
+        assert_eq!(parse_shift_seconds(" 0.125 "), Ok(125));
+        assert_eq!(parse_shift_seconds("1,5"), Ok(1500));
+        assert_eq!(parse_shift_seconds("0"), Ok(0));
+        assert!(parse_shift_seconds("").is_err());
+        assert!(parse_shift_seconds("abc").is_err());
+        assert!(parse_shift_seconds("NaN").is_err());
+        assert!(parse_shift_seconds("inf").is_err());
+        assert!(parse_shift_seconds("999999999999").is_err());
+    }
+
+    #[test]
+    fn shift_nudge_formatting_is_clean() {
+        assert_eq!(format_shift_seconds_value(0.5), "0.5");
+        assert_eq!(format_shift_seconds_value(-0.5), "-0.5");
+        assert_eq!(format_shift_seconds_value(0.1 + 0.2), "0.3");
+        assert_eq!(format_shift_seconds_value(0.0), "0");
+        assert_eq!(format_shift_seconds_value(-0.0001), "0");
+        assert_eq!(format_shift_human(1500), "+1.5 s (+1500 ms)");
+        assert_eq!(format_shift_human(-250), "-0.25 s (-250 ms)");
+        assert_eq!(format_shift_human(2000), "+2 s");
+        assert_eq!(format_shift_human(0), "0 s");
+    }
+
+    #[test]
+    fn sync_output_hint_describes_saved_settings() {
+        let cfg = AppConfig::default();
+        let hint = sync_output_hint(&cfg);
+        assert!(hint.contains("Next to input subtitle"));
+        assert!(hint.contains("ffsubsync"));
+        assert!(hint.contains("UTF-8 with BOM"));
+
+        let cfg = AppConfig {
+            sync_tool: "auto".into(),
+            save_mode: subsync_core::SaveMode::Desktop,
+            output_encoding: subsync_core::OutputEncoding::Utf8,
+            add_tool_prefix: true,
+            custom_suffix: "_sync".into(),
+            ..Default::default()
+        };
+        let hint = sync_output_hint(&cfg);
+        assert!(hint.contains("automatic engine"));
+        assert!(hint.contains("Desktop"));
+        assert!(hint.contains("encoding") || hint.contains("Encoding"));
+        assert!(hint.contains("engine name added"));
+        assert!(hint.contains("_sync"));
+    }
 }

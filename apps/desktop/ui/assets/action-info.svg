@@ -1,6 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Copyright (c) 2026 SubSync Contributors -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <circle cx="12" cy="12" r="8.5" fill="none" stroke="#B9C5D6" stroke-width="1.8"/>
-  <path d="M12 10.5v5M12 7.6h.01" fill="none" stroke="#46D6C3" stroke-width="2.1" stroke-linecap="round"/>
-</svg>

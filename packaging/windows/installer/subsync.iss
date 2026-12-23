@@ -5,7 +5,7 @@
 ; Pass /DMyAppVersion=<semver> (without leading "v") when invoking ISCC.
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #endif
 
 [Setup]
@@ -18,6 +18,8 @@ DefaultDirName={autopf}\SubSync
 DefaultGroupName=SubSync
 LicenseFile=..\..\..\LICENSE
 InfoBeforeFile=..\..\..\NOTICE
+SetupIconFile=..\..\..\apps\desktop\ui\assets\icons\subsync.ico
+UninstallDisplayIcon={app}\subsync-desktop.exe
 OutputDir=..\..\..\dist
 OutputBaseFilename=SubSync-{#MyAppVersion}-windows-x64-setup
 Compression=lzma2

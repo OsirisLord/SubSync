@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-config"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4735,7 +4735,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "proptest",
@@ -4748,7 +4748,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rfd",
  "serde_json",
@@ -4761,11 +4761,12 @@ dependencies = [
  "subsync-platform",
  "subsync-synchronization",
  "subsync-updater",
+ "winresource",
 ]
 
 [[package]]
 name = "subsync-engines"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rustfft",
  "serde",
@@ -4779,7 +4780,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-jobs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "subsync-config",
  "subsync-core",
@@ -4793,7 +4794,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-media"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4804,7 +4805,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-platform"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "directories",
  "tempfile",
@@ -4813,7 +4814,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-subtitle"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -4826,7 +4827,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-synchronization"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "subsync-core",
  "subsync-engines",
@@ -4839,7 +4840,7 @@ dependencies = [
 
 [[package]]
 name = "subsync-updater"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "serde",
@@ -6139,6 +6140,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

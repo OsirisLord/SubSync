@@ -1036,4 +1036,243 @@ mod tests {
         assert!(err.to_string().contains("Subtitle file does not exist"));
         assert!(validate_sync_inputs(&existing, &existing).is_ok());
     }
+
+    #[test]
+    fn real_file_shift_and_convert_matrix_with_unicode_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Türkçe 字幕 files");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "movie.srt",
+                "1\n00:00:01,000 --> 00:00:02,500\nHello world\n",
+                "00:00:01,500 --> 00:00:03,000",
+            ),
+            (
+                "movie.vtt",
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello world\n",
+                "00:00:01.500 --> 00:00:03.000",
+            ),
+            (
+                "movie.ass",
+                "[Events]\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Hello world\n",
+                "0:00:01.50,0:00:03.00",
+            ),
+            (
+                "movie.sub",
+                "{1}{1}25.000\n{25}{63}Hello world\n",
+                "{38}{76}Hello world",
+            ),
+            (
+                "movie.sbv",
+                "0:00:01.000,0:00:02.500\nHello world\n",
+                "0:00:01.500,0:00:03.000",
+            ),
+            (
+                "movie.stl",
+                "00:00:01:00,00:00:02:15,Hello world\n",
+                "00:00:01:12 , 00:00:03:02",
+            ),
+            (
+                "movie.smi",
+                "<SAMI><BODY><SYNC Start=1000><P>Hello world</P></SYNC><SYNC Start=2500><P>&nbsp;</P></SYNC></BODY></SAMI>",
+                "<SYNC Start=1500>",
+            ),
+            (
+                "movie.ttml",
+                r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:00:01.000" end="00:00:02.500">Hello world</p></div></body></tt>"#,
+                "00:00:01.500",
+            ),
+        ];
+
+        let c = cfg();
+        let opts_utf8 = TextJobOptions {
+            output_encoding: Some(OutputEncoding::Utf8),
+            ..Default::default()
+        };
+        for (name, content, expected) in cases {
+            let input = folder.join(name);
+            let original = content.as_bytes().to_vec();
+            std::fs::write(&input, &original).unwrap();
+            let shifted_path = folder.join(format!("shifted_{name}"));
+            let res = shift_file(&c, &input, 500, &shifted_path, &opts_utf8).unwrap();
+            assert_eq!(res.input_path, input);
+            assert_eq!(res.output_path, shifted_path);
+            assert_eq!(
+                std::fs::read(&input).unwrap(),
+                original,
+                "input mutated for {name}"
+            );
+            let shifted = String::from_utf8(std::fs::read(&shifted_path).unwrap()).unwrap();
+            assert!(shifted.contains(expected), "{name}: {shifted}");
+            let metadata = res.message;
+            assert!(metadata.contains("500"), "{metadata}");
+        }
+
+        // Convert representative non-SRT formats and verify canonical SRT output.
+        for (name, content) in [
+            (
+                "convert.vtt",
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nVtt line\n",
+            ),
+            (
+                "convert.ass",
+                "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Ass {\\i1}line{\\i0}\n",
+            ),
+            ("convert.sub", "{1}{1}25.000\n{25}{50}Sub line\n"),
+            ("convert.sbv", "0:00:01.000,0:00:02.000\nSbv line\n"),
+            ("convert.stl", "00:00:01:00,00:00:02:00,Stl line\n"),
+            (
+                "convert.smi",
+                "<SAMI><BODY><SYNC Start=1000><P>Smiline</P></SYNC><SYNC Start=2000><P>&nbsp;</P></SYNC></BODY></SAMI>",
+            ),
+            (
+                "convert.ttml",
+                r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:00:01.000" end="00:00:02.000">Ttml line</p></div></body></tt>"#,
+            ),
+        ] {
+            let input = folder.join(name);
+            std::fs::write(&input, content).unwrap();
+            let output = folder.join(format!("{name}.srt"));
+            let res = convert_file(&c, &input, &output, &opts_utf8).unwrap();
+            assert_eq!(res.output_path, output);
+            let text = String::from_utf8(std::fs::read(&output).unwrap()).unwrap();
+            assert!(
+                text.contains("00:00:01,000 --> 00:00:02,000"),
+                "{name}: {text}"
+            );
+            assert!(text.contains('\n'), "{name} output is empty");
+        }
+    }
+
+    #[test]
+    fn corrupt_truncated_and_missing_inputs_fail_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cfg();
+        let out = dir.path().join("out.srt");
+        let missing = dir.path().join("missing.srt");
+        let err = shift_file(&c, &missing, 100, &out, &TextJobOptions::default()).unwrap_err();
+        assert!(matches!(err, JobError::NotFound(_)), "{err:?}");
+
+        // Invalid TTML XML is rejected with a parse error, not a panic.
+        let bad_ttml = dir.path().join("bad.ttml");
+        std::fs::write(&bad_ttml, "<tt><body><p begin=\"00:00:01.000\">").unwrap();
+        let err = convert_file(
+            &c,
+            &bad_ttml,
+            &dir.path().join("bad.srt"),
+            &TextJobOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid TTML") || err.to_string().contains("parse"),
+            "{err}"
+        );
+
+        // Truncated UTF-16 and binary garbage in recognized extensions never panic.
+        let truncated = dir.path().join("truncated.srt");
+        std::fs::write(&truncated, [0xFF, 0xFE, 0x31, 0x00, 0x0A]).unwrap();
+        let _ = shift_file(
+            &c,
+            &truncated,
+            250,
+            &dir.path().join("truncated_out.srt"),
+            &TextJobOptions::default(),
+        );
+        let binary_smi = dir.path().join("binary.smi");
+        std::fs::write(&binary_smi, [0x00, 0xFF, 0x10, 0x80, 0x7F]).unwrap();
+        let err = convert_file(
+            &c,
+            &binary_smi,
+            &dir.path().join("binary.srt"),
+            &TextJobOptions::default(),
+        )
+        .unwrap_err();
+        assert!(!err.to_string().is_empty());
+
+        // Unknown extension is rejected without touching the filesystem further.
+        let txt = dir.path().join("notes.txt");
+        std::fs::write(&txt, "not a subtitle").unwrap();
+        let err = shift_file(
+            &c,
+            &txt,
+            100,
+            &dir.path().join("notes_out.srt"),
+            &TextJobOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, JobError::UnsupportedFormat(_)), "{err:?}");
+    }
+
+    #[test]
+    fn large_subtitle_shift_preserves_cue_count_and_order() {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("large.srt");
+        let mut source = String::new();
+        for index in 0..5_000u32 {
+            let start = u64::from(index) * 2_000 + 1_000;
+            let end = start + 900;
+            let fmt = |ms: u64| {
+                format!(
+                    "{:02}:{:02}:{:02},{:03}",
+                    ms / 3_600_000,
+                    (ms / 60_000) % 60,
+                    (ms / 1_000) % 60,
+                    ms % 1_000
+                )
+            };
+            let _ = writeln!(
+                source,
+                "{}\n{} --> {}\nLine {}\n",
+                index + 1,
+                fmt(start),
+                fmt(end),
+                index
+            );
+        }
+        std::fs::write(&input, &source).unwrap();
+        let output = dir.path().join("large_shifted.srt");
+        let opts = TextJobOptions {
+            output_encoding: Some(OutputEncoding::Utf8),
+            ..Default::default()
+        };
+        shift_file(&cfg(), &input, 1_000, &output, &opts).unwrap();
+        let shifted = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(shifted.matches(" --> ").count(), 5_000);
+        assert!(shifted.starts_with("1\n00:00:02,000 --> 00:00:02,900\nLine 0\n"));
+        assert!(shifted.trim_end().ends_with("Line 4999"));
+    }
+
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn shift_file_creates_backup_and_reports_readonly_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.srt");
+        let output = dir.path().join("existing.srt");
+        std::fs::write(&input, "1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+        std::fs::write(&output, "old contents").unwrap();
+
+        let mut c = cfg();
+        c.backup_before_overwrite = true;
+        shift_file(&c, &input, 100, &output, &TextJobOptions::default()).unwrap();
+        assert!(dir.path().join("backup_existing.srt").is_file());
+        assert!(
+            std::fs::read_to_string(&output)
+                .unwrap()
+                .contains("00:00:01,100 --> 00:00:02,100")
+        );
+
+        // Read-only destination fails cleanly with an I/O error and can be cleaned up.
+        let readonly = dir.path().join("readonly.srt");
+        std::fs::write(&readonly, "locked").unwrap();
+        let mut perms = std::fs::metadata(&readonly).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&readonly, perms.clone()).unwrap();
+        let result = shift_file(&c, &input, 100, &readonly, &TextJobOptions::default());
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(&readonly, perms);
+        assert!(result.is_err(), "expected write to read-only file to fail");
+    }
 }

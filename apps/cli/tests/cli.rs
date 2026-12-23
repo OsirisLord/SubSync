@@ -35,8 +35,7 @@ fn alass_available(root: &Path) -> bool {
     } else {
         "alass-linux64"
     };
-    root.join("main")
-        .join("resources")
+    root.join("resources")
         .join("alass-bin")
         .join(file)
         .is_file()
@@ -441,4 +440,215 @@ fn legacy_engine_choices_and_hyphenated_engine_args_parse() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn version_reports_workspace_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = cli(dir.path()).args(["version"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[test]
+fn shift_success_json_unicode_spaces_and_original_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Türkçe 字幕 files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let input = folder.join("film bölüm 1.srt");
+    let original = "1\n00:00:01,000 --> 00:00:02,500\nMerhaba dünya\n";
+    std::fs::write(&input, original).unwrap();
+    let output_path = folder.join("çıktı dosyası.srt");
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(dir.path().join("config.json"))
+        .args(["shift", "--json", "--output-encoding", "utf8", "-o"])
+        .arg(&output_path)
+        .arg(&input)
+        .arg("-1250")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["milliseconds"], -1250);
+    assert_eq!(value["input"], input.to_string_lossy().as_ref());
+    assert_eq!(value["output"], output_path.to_string_lossy().as_ref());
+    assert!(value["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(value["elapsed_ms"].as_u64().is_some());
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+    let shifted = std::fs::read_to_string(&output_path).unwrap();
+    assert!(
+        shifted.contains("00:00:00,000 --> 00:00:01,250"),
+        "{shifted}"
+    );
+    assert!(shifted.contains("Merhaba dünya"));
+}
+
+#[test]
+fn convert_success_json_schema_and_unicode_spaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Türkçe 字幕 files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let input = folder.join("bölüm 2.ass");
+    std::fs::write(
+        &input,
+        "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Merhaba\n",
+    )
+    .unwrap();
+    let output_path = folder.join("çıktı 2.srt");
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(dir.path().join("config.json"))
+        .args(["convert", "--json", "--output-encoding", "utf8", "-o"])
+        .arg(&output_path)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["input"], input.to_string_lossy().as_ref());
+    assert_eq!(value["output"], output_path.to_string_lossy().as_ref());
+    assert!(value["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(value["elapsed_ms"].as_u64().is_some());
+    let converted = std::fs::read_to_string(&output_path).unwrap();
+    assert!(
+        converted.contains("00:00:01,000 --> 00:00:02,000"),
+        "{converted}"
+    );
+    assert!(converted.contains("Merhaba"));
+}
+
+#[test]
+#[allow(clippy::permissions_set_readonly_false)]
+fn corrupt_truncated_and_readonly_inputs_fail_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+
+    // Corrupt TTML XML: exit 1 with structured JSON failure.
+    let bad_ttml = dir.path().join("broken.ttml");
+    std::fs::write(&bad_ttml, "<tt><body><p begin=\"00:00:01.000\">").unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["convert", "--json"])
+        .arg(&bad_ttml)
+        .args(["-o"])
+        .arg(dir.path().join("broken.srt"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["output"], Value::Null);
+    assert!(value["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+    // Truncated UTF-16 and binary garbage must never panic; failures are JSON.
+    let truncated = dir.path().join("truncated.srt");
+    std::fs::write(&truncated, [0xFF, 0xFE, 0x31, 0x00, 0x0A]).unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["shift", "--json", "-o"])
+        .arg(dir.path().join("truncated_out.srt"))
+        .arg(&truncated)
+        .arg("250")
+        .output()
+        .unwrap();
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "unexpected status: {out:?}"
+    );
+    assert!(stdout_json(&out).get("ok").is_some());
+
+    let binary = dir.path().join("binary.smi");
+    std::fs::write(&binary, [0x00, 0xFF, 0x10, 0x80, 0x7F]).unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["convert", "--json"])
+        .arg(&binary)
+        .args(["-o"])
+        .arg(dir.path().join("binary.srt"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(stdout_json(&out)["ok"], false);
+
+    // Read-only destination reports a clean failure and remains unmodified.
+    let input = dir.path().join("input.srt");
+    std::fs::write(&input, "1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+    let readonly = dir.path().join("readonly.srt");
+    std::fs::write(&readonly, "keep me").unwrap();
+    let mut perms = std::fs::metadata(&readonly).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&readonly, perms.clone()).unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["shift", "--json", "-o"])
+        .arg(&readonly)
+        .arg(&input)
+        .arg("500")
+        .output()
+        .unwrap();
+    perms.set_readonly(false);
+    let _ = std::fs::set_permissions(&readonly, perms);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], false);
+    assert_eq!(std::fs::read_to_string(&readonly).unwrap(), "keep me");
+}
+
+#[test]
+fn corrupt_config_fails_cleanly_with_usage_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    std::fs::write(&cfg, "{not valid json").unwrap();
+
+    for args in [
+        vec!["config", "list", "--json"],
+        vec!["config", "get", "sync_tool"],
+    ] {
+        let out = cli(dir.path())
+            .args(["--config-file"])
+            .arg(&cfg)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("error:"), "{stderr}");
+    }
+
+    let sub = dir.path().join("a.srt");
+    std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["shift"])
+        .arg(&sub)
+        .arg("100")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!dir.path().join("a_+100ms.srt").exists());
 }

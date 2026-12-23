@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Copyright (c) 2026 SubSync Contributors -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="SubSync mark">
-  <rect x="8" y="8" width="240" height="240" rx="54" fill="#102033"/>
-  <path d="M59 78h104c25 0 45 20 45 45s-20 45-45 45H93" fill="none" stroke="#F6FAFF" stroke-width="23" stroke-linecap="round"/>
-  <path d="M93 168H69l15-15M93 168l-15 15" fill="none" stroke="#46D6C3" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M59 78h30" fill="none" stroke="#F0A45A" stroke-width="11" stroke-linecap="round"/>
-</svg>

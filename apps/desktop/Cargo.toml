@@ -30,6 +30,7 @@ rfd = "0.15"
 
 [build-dependencies]
 slint-build = "1.9"
+winresource = "0.1"
 
 [lints]
 workspace = true

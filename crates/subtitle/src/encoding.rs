@@ -72,10 +72,28 @@ pub fn encode_text(
         }
         OutputEncoding::Utf8 | OutputEncoding::Disabled => clean.as_bytes().to_vec(),
         OutputEncoding::SameAsInput => {
-            let (cow, _, _) = input_encoding.encode(clean);
-            cow.into_owned()
+            // `encoding_rs` cannot encode UTF-16, so handle UTF-16 explicitly to
+            // genuinely preserve the input encoding (with a BOM) instead of
+            // silently falling back to UTF-8.
+            if input_encoding == encoding_rs::UTF_16LE {
+                encode_utf16(clean, UTF16_LE_BOM, u16::to_le_bytes)
+            } else if input_encoding == encoding_rs::UTF_16BE {
+                encode_utf16(clean, UTF16_BE_BOM, u16::to_be_bytes)
+            } else {
+                let (cow, _, _) = input_encoding.encode(clean);
+                cow.into_owned()
+            }
         }
     }
+}
+
+fn encode_utf16(text: &str, bom: &[u8], to_bytes: fn(u16) -> [u8; 2]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bom.len() + text.len() * 2);
+    out.extend_from_slice(bom);
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&to_bytes(unit));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -115,5 +133,77 @@ mod tests {
     fn rejects_unknown_override_label() {
         let err = decode_bytes(b"hi", Some("not-a-real-codec"), None).unwrap_err();
         assert!(matches!(err, SubtitleError::UnknownEncoding(_)));
+    }
+
+    #[test]
+    fn decodes_utf16_with_bom_and_invalid_bytes_without_panicking() {
+        let mut le = UTF16_LE_BOM.to_vec();
+        for unit in "Hello \u{1F30D}".encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let (text, enc) = decode_bytes(&le, None, None).unwrap();
+        assert_eq!(enc, encoding_rs::UTF_16LE);
+        assert_eq!(text, "Hello \u{1F30D}");
+
+        let mut be = UTF16_BE_BOM.to_vec();
+        for unit in "World".encode_utf16() {
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        let (text, enc) = decode_bytes(&be, None, None).unwrap();
+        assert_eq!(enc, encoding_rs::UTF_16BE);
+        assert_eq!(text, "World");
+
+        // Arbitrary/truncated bytes must decode lossily rather than fail or panic.
+        for bytes in [
+            &[0xFF, 0xFE, 0x41][..],
+            &[0xFE, 0xFF][..],
+            &[0x80, 0x81, 0xC0, 0xFF][..],
+            &[0xEF, 0xBB][..],
+            &[][..],
+        ] {
+            let (text, _) = decode_bytes(bytes, None, None).unwrap();
+            assert!(text.len() < 100);
+        }
+    }
+
+    #[test]
+    fn same_as_input_preserves_utf16_endianness_and_bom() {
+        let text_in = "Merhaba dünya — 字幕";
+        for (bom, enc, little_endian) in [
+            (UTF16_LE_BOM, encoding_rs::UTF_16LE, true),
+            (UTF16_BE_BOM, encoding_rs::UTF_16BE, false),
+        ] {
+            let mut raw = bom.to_vec();
+            for unit in text_in.encode_utf16() {
+                raw.extend_from_slice(&if little_endian {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            let (text, detected) = decode_bytes(&raw, None, None).unwrap();
+            assert_eq!(detected, enc);
+            assert_eq!(text, text_in);
+            let encoded = encode_text(&text, &OutputEncoding::SameAsInput, detected);
+            assert_eq!(encoded, raw);
+        }
+    }
+
+    #[test]
+    fn same_as_input_round_trips_windows_1254_and_disabled_strips_bom() {
+        let raw = b"b\xfdrakay\xfdm";
+        let (text, enc) = decode_bytes(raw, Some("windows-1254"), None).unwrap();
+        let round_trip = encode_text(&text, &OutputEncoding::SameAsInput, enc);
+        assert_eq!(round_trip, raw);
+
+        let with_bom = "\u{FEFF}hello";
+        assert_eq!(
+            encode_text(with_bom, &OutputEncoding::Disabled, encoding_rs::UTF_8),
+            b"hello"
+        );
+        assert_eq!(
+            encode_text(with_bom, &OutputEncoding::Utf8, encoding_rs::UTF_8),
+            b"hello"
+        );
     }
 }

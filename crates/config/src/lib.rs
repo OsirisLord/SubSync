@@ -805,4 +805,94 @@ mod tests {
         assert!(reloaded.is_empty());
         assert!(!reloaded.contains(&second));
     }
+
+    #[test]
+    fn malformed_and_invalid_config_files_are_handled_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+
+        // Missing and blank files fall back to defaults.
+        assert_eq!(AppConfig::load_from(&path).unwrap().sync_tool, "ffsubsync");
+        std::fs::write(&path, "  \r\n\t").unwrap();
+        assert_eq!(AppConfig::load_from(&path).unwrap().sync_tool, "ffsubsync");
+        assert!(load_raw_config(&path).unwrap().is_empty());
+
+        // Corrupt JSON and wrong types return errors instead of panicking.
+        std::fs::write(&path, "{truncated").unwrap();
+        assert!(matches!(
+            AppConfig::load_from(&path),
+            Err(ConfigError::Json(_))
+        ));
+        assert!(matches!(load_raw_config(&path), Err(ConfigError::Json(_))));
+
+        std::fs::write(&path, "[1,2,3]").unwrap();
+        assert!(matches!(
+            load_raw_config(&path),
+            Err(ConfigError::InvalidConfig(_))
+        ));
+        assert!(AppConfig::load_from(&path).is_err());
+
+        std::fs::write(
+            &path,
+            r#"{"sync_tool": 123, "ffsubsync_segment_count": "many"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            AppConfig::load_from(&path),
+            Err(ConfigError::Json(_))
+        ));
+
+        // Partially valid config with unknown fields still loads defaults for the rest.
+        std::fs::write(&path, r#"{"sync_tool":"alass","future_option":true}"#).unwrap();
+        let cfg = AppConfig::load_from(&path).unwrap();
+        assert_eq!(cfg.sync_tool, "alass");
+        assert_eq!(cfg.output_encoding, OutputEncoding::Utf8Bom);
+    }
+
+    #[test]
+    fn dedup_store_tolerates_corrupt_lines_and_skips_duplicate_inserts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("processed.ndjson");
+        let hash = PartialFileHash {
+            file_size: 10,
+            sha256_hex: "deadbeef".into(),
+        };
+        std::fs::write(
+            &path,
+            "not json\n{\"file_size\":10,\"sha256_hex\":\"deadbeef\",\"filename\":\"a.mkv\"}\n\n{\"half\":\n",
+        )
+        .unwrap();
+        let mut store = DedupStore::open(path.clone()).unwrap();
+        assert_eq!(store.len(), 1);
+        assert!(store.contains(&hash));
+
+        // Inserting an already-recorded fingerprint does not append a new line.
+        store.insert(&hash, "a.mkv").unwrap();
+        let lines = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(lines.lines().filter(|l| l.contains("deadbeef")).count(), 1);
+
+        // Non-UTF-8 backing files surface an I/O error rather than panicking.
+        let bad_path = dir.path().join("bad.ndjson");
+        std::fs::write(&bad_path, [0xFF, 0xFE, 0x00]).unwrap();
+        assert!(matches!(
+            DedupStore::open(bad_path),
+            Err(ConfigError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn parse_config_value_handles_non_finite_and_json_values() {
+        assert_eq!(parse_config_value("off"), Value::Bool(false));
+        assert_eq!(parse_config_value(" 12.5 "), Value::from(12.5));
+        assert_eq!(parse_config_value("nan"), Value::String("nan".into()));
+        assert_eq!(parse_config_value("inf"), Value::String("inf".into()));
+        assert_eq!(
+            parse_config_value("[\"a\", 1]"),
+            Value::Array(vec![Value::String("a".into()), Value::from(1)])
+        );
+        assert_eq!(
+            parse_config_value("\"quoted\""),
+            Value::String("quoted".into())
+        );
+    }
 }

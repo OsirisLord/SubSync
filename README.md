@@ -1,7 +1,7 @@
 # SubSync
 
 <p align="center">
-  <img src="apps/desktop/ui/assets/subsync-mark.svg" alt="SubSync logo" width="112">
+  <img src="apps/desktop/ui/assets/logo/subsync-mark.svg" alt="SubSync logo" width="112">
 </p>
 
 <p align="center"><strong>Subtitle synchronization, made simple.</strong><br>
@@ -19,20 +19,49 @@ application. It includes a native Windows desktop app, a headless CLI, and a
 checksum-verified updater. The desktop app is built with Slint and shares the
 same Rust job, subtitle, media, and engine crates as the CLI.
 
-## Highlights
+## Overview
+
+Subtitle files often drift out of sync with their video because of different
+release timings, frame rates, intro cuts, or ad breaks. SubSync aligns a
+subtitle to a video, an audio track, or another subtitle, shifts timings by a
+fixed offset, converts other subtitle formats to SRT, and processes whole
+folders in batches. The same Rust engine powers both the desktop app and the
+CLI.
+
+## Features
 
 - Synchronize subtitles against video, audio, or another subtitle file.
 - Native ffsubsync-style synchronization with confidence and needs-review
   reporting, plus optional bundled `alass` integration.
-- Convert SRT, VTT, ASS/SSA, MicroDVD, TTML/DFXP, SBV, and related subtitle
-  formats to SRT.
-- Shift subtitle timing by milliseconds with configurable output naming.
+- Convert SRT, VTT, ASS/SSA, MicroDVD, TTML/DFXP, SBV, STL, SMI, and related
+  subtitle formats to SRT.
+- Shift subtitle timing with human-friendly seconds, quick nudge controls, and
+  configurable output naming.
 - Pair and process folders recursively, skip previously processed references,
-  and emit JSON for automation.
+  and emit newline-delimited JSON for automation.
 - Polished Slint desktop UI with Sync, Shift, Convert, and Batch workflows,
-  progress, cancellation, logs, settings, dark/light themes, and update tools.
+  visible output previews, progress, cancellation, logs, settings,
+  dark/light themes, and update tools.
 - Windows installer, portable ZIP, SHA-256 files, WinGet manifests, and a
-  standalone updater that fails closed on invalid release metadata or checksums.
+  standalone updater that fails closed on invalid release metadata or
+  checksums.
+
+## Requirements
+
+- **Windows 10/11 x64** for the packaged desktop application, CLI, installer,
+  and updater.
+- **`ffmpeg` and `ffprobe` on `PATH`** when synchronizing against video/audio
+  or extracting embedded subtitles. SubSync does not download them silently.
+- **`curl.exe`** on Windows for update checks and downloads. Windows 10 1803+
+  and Windows 11 include it; SubSync reports a clear error if it is missing.
+- A writable output directory.
+- **Rust and `llvm-mingw`** only when building from source. See
+  [Development setup](#development-setup).
+- **Docker** only if you want to run the container images. Docker is optional
+  for Windows users.
+
+`alass` is bundled in Windows packages (`resources/alass-bin/alass-cli.exe`),
+so the optional external engine does not need a separate installation.
 
 ## Supported environments
 
@@ -42,65 +71,130 @@ same Rust job, subtitle, media, and engine crates as the CLI.
 | Debian Bookworm Docker images | Desktop noVNC and headless CLI images, validated in CI |
 | Other native desktop platforms | Not packaged or promised by this release |
 
-## Technology
-
-- Rust 2024 workspace with Cargo resolver 3
-- Slint 1.x native GUI with femtovg/software renderers
-- `clap` CLI, `serde` JSON configuration, `rustfft` signal processing
-- `ffmpeg`/`ffprobe` for media probing and extraction
-- `alass-cli` as an optional synchronization engine
-- GitHub Actions, Docker, Inno Setup, and WinGet packaging
-
 ## Install on Windows
 
-### Installer
+### Installer (`setup.exe`)
 
 Download the latest `SubSync-<version>-windows-x64-setup.exe` from
-[GitHub Releases](https://github.com/OsirisLord/SubSync/releases/latest). The
-per-user installer creates Start Menu shortcuts, supports upgrades through a
-stable application ID, and includes the Windows `alass` binary.
+[GitHub Releases](https://github.com/OsirisLord/SubSync/releases/latest), then
+run it.
+
+- The installer is per-user by default and can install to the default
+  `{autopf}\SubSync` location (a per-user Programs directory when not
+  elevated). Elevation is available through the installer prompt.
+- It installs `subsync-desktop.exe`, `subsync-cli.exe`,
+  `subsync-updater.exe`, the bundled `alass` binary, and the license/provenance
+  files.
+- It registers a stable application ID so upgrades replace the existing
+  version in place without duplicate entries or shortcuts.
+- The current release binaries are not Authenticode-signed. Windows SmartScreen
+  may show a warning for an unsigned download.
 
 ### WinGet
 
-After a release manifest has been accepted by the community source:
+Release builds generate a three-file WinGet manifest set (`PackageIdentifier:
+OsirisLord.SubSync`) as release assets and validate it when `winget` is
+available in CI. Installing or upgrading through WinGet requires the generated
+manifest to be accepted into the community source:
 
 ```powershell
 winget install --id OsirisLord.SubSync --source winget
 winget upgrade --id OsirisLord.SubSync --source winget
 ```
 
-Release-time manifest generation and validation are documented in
+Manifest generation and the publication limitation are documented in
 [`packaging/winget/README.md`](packaging/winget/README.md).
 
 ### Portable ZIP
 
 Extract `SubSync-v<version>-windows-x64-portable.zip` and run
-`subsync-desktop.exe` or `subsync-cli.exe`. Portable settings are stored in a
-`SubSync_data` directory beside the executables. Existing legacy
-`AutoSubSync_data` folders are read for migration compatibility.
+`subsync-desktop.exe` or `subsync-cli.exe`. Keep `subsync-updater.exe` and
+`resources/alass-bin/alass-cli.exe` beside the other executables.
 
-## Prerequisites
+Portable settings are stored in a `SubSync_data` directory beside the
+executables. Existing legacy `AutoSubSync_data` folders are read for migration
+compatibility.
 
-- Windows 10/11 x64 for the packaged application.
-- `ffmpeg` and `ffprobe` on `PATH` when synchronizing against media or
-  extracting embedded subtitles. SubSync does not silently download them.
-- A writable output directory.
-- `alass` is bundled in Windows packages; the native engine does not require an
-  external synchronization engine.
+## Shortcuts and taskbar pinning
+
+- **Start Menu:** the installer creates a `SubSync` folder with **SubSync**,
+  **SubSync CLI**, and **Uninstall SubSync**.
+- **Desktop:** the installer offers an optional **Create a desktop shortcut**
+  task; it is not selected automatically.
+- **Taskbar:** Windows 10 and Windows 11 do not provide a supported installer
+  API to pin an application to the taskbar silently. SubSync does not force a
+  taskbar pin. To pin it manually, launch SubSync, right-click its taskbar
+  button or Start Menu entry, and choose **Pin to taskbar**.
+
+## Updating and the auto-updater
+
+The desktop app displays the current version in **About**. Updates can be
+checked manually from **About → Check for updates**, and an automatic startup
+check can be enabled or disabled with **Check for stable updates at startup**
+in Settings (enabled by default).
+
+Update installation is always explicit: choose **Install update** in **About**.
+SubSync then starts the adjacent `subsync-updater.exe`, exits so locked binaries
+can be replaced, and the updater performs these steps:
+
+1. Reject concurrent updates with a per-installation lock.
+2. Fetch the latest release from the fixed stable GitHub Releases source.
+   Draft releases, pre-releases, and non-`MAJOR.MINOR.PATCH` tags are rejected.
+3. Select only the matching `SubSync-<version>-windows-x64-setup.exe` and its
+   exact `.sha256` file from the official GitHub release. Duplicate assets,
+   unexpected hosts, non-HTTPS URLs, and redirects to other schemes are
+   rejected.
+4. Download over HTTPS with bounded redirects and timeouts, verify SHA-256
+   against the checksum file, and remove the temporary work directory if
+   verification or download fails.
+5. Run the verified installer silently into the existing install directory,
+   then restart SubSync. A failed or interrupted download is never executed.
+
+If the machine is offline, GitHub is unreachable, the release metadata is
+unexpected, or `subsync-updater.exe` is missing, the app reports the error and
+leaves the current installation untouched. You can also inspect update status
+from the command line:
+
+```powershell
+subsync-updater.exe --version
+subsync-updater.exe check --current-version 0.1.2
+```
+
+## Uninstall
+
+Use any of these supported methods:
+
+- **Windows Settings:** Settings → Apps → Installed apps → **SubSync** →
+  **Uninstall**.
+- **Start Menu:** open the `SubSync` folder and choose **Uninstall SubSync**.
+- **WinGet** (if installed through WinGet):
+  `winget uninstall --id OsirisLord.SubSync`.
+
+Uninstall removes the installed executables, bundled resources, Start Menu
+entries, and any desktop shortcut created by the installer. User configuration
+and processed-history files in your user profile are left in place; remove
+them manually from the configuration directory (shown by
+`subsync-cli config path`) if you no longer need them. Portable ZIP setups are
+removed by deleting the extracted folder.
 
 ## Use the desktop app
 
-1. Open **Sync**, choose a reference and subtitle, then click **Sync**.
-2. Use **Shift** for a precise millisecond offset.
-3. Use **Convert** to create an SRT copy without changing the source.
-4. Use **Batch** to load one mixed folder or a matching video/subtitle pair of
-   folders, review the pairs, then start the batch.
-5. Open **Settings** to choose the engine, output encoding, save location,
-   embedded-subtitle behavior, naming, and update preferences.
+1. **Sync:** choose a reference (video, audio, or subtitle) and the subtitle to
+   synchronize, review the output/engine summary, then click **Sync**.
+2. **Shift:** choose a subtitle, enter an offset in seconds (for example
+   `-1.5` or `0.25`), use the nudge buttons for ±0.5 s adjustments, and review
+   the shifted output preview before starting.
+3. **Convert:** choose a non-SRT subtitle to create an SRT copy without changing
+   the source.
+4. **Batch:** load one mixed folder or a matching video/subtitle pair of
+   folders, review the detected pairs, then start the batch.
+5. **Settings:** use the main page for common options and **Show advanced
+   options** for engine arguments, embedded-subtitle behavior, and save-location
+   controls.
 
-The status area always reports the next action, progress, cancellation state,
-output path, errors, and needs-review results. The session log can be shown or
-cleared from the footer.
+The footer status area reports the next action, progress, cancellation state,
+output path, errors, and needs-review results. The session log can be shown,
+cleared, and hidden without restarting the app.
 
 ## CLI usage
 
@@ -112,22 +206,31 @@ subsync-cli sync video.mkv subs.srt --engine alass
 subsync-cli shift subs.srt 1500 -o shifted.srt
 subsync-cli convert subs.vtt -o subs.srt
 subsync-cli batch --folder .\episodes --recursive --continue-on-error --json
-subsync-cli pair --folder .\episodes --recursive --json
+subsync-cli pair --refs video.mkv --subs video.srt --json
 subsync-cli engines --json
 subsync-cli config path
 subsync-cli config list
+subsync-cli version
 ```
 
 Use `subsync-cli <command> --help` for the complete option set. Global options
 include `--json`, `--config-file`, `--quiet`, `--verbose`, and `--no-color`.
-Exit codes are `0` for success, `1` for a synchronization failure, `2` for a
-usage/configuration error, and `130` for interruption.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | Processing failure (invalid/corrupt subtitle, read-only output, failed sync, etc.) |
+| `2` | Usage or configuration error (invalid arguments, missing input path, corrupt config) |
+| `130` | Interrupted by Ctrl-C |
 
 ## Configuration
 
 The GUI writes JSON to the active SubSync configuration directory. The CLI can
 show the exact path with `subsync-cli config path` and inspect the merged values
-with `subsync-cli config list`. Settings include:
+with `subsync-cli config list`. Invalid JSON is reported as a configuration
+error by read commands; `config set` recovers by rewriting a valid file.
 
 | Area | Examples |
 | --- | --- |
@@ -141,11 +244,14 @@ with `subsync-cli config list`. Settings include:
 Configuration writes are atomic. Batch history is stored as an NDJSON index next
 to the active configuration directory.
 
-## Docker
+## Docker (optional)
 
 Docker is optional for Windows users. The desktop image runs the Slint GUI in
 Xvfb and exposes it through noVNC; the CLI image contains the headless binary
-and `ffmpeg`.
+and `ffmpeg`/`ffprobe`.
+
+Prerequisites: a Git checkout, Docker Engine or Docker Desktop with Compose v2,
+and network access for the Debian/Rust base images and Cargo crates.
 
 ```powershell
 docker build --file Dockerfile --tag subsync-desktop:local .
@@ -153,34 +259,129 @@ docker build --file Dockerfile.cli --tag subsync-cli:local .
 docker compose up --build -d
 ```
 
-Open `http://localhost:6080` for the desktop image. For CLI use:
+Open `http://localhost:6080` for the desktop image. `docker-compose.yml` mounts
+`./input` and `./output` for the desktop service. For CLI use:
 
 ```powershell
 docker compose run --rm subsync-cli --help
 docker compose run --rm subsync-cli engines --json
 ```
 
-CI also starts the desktop container and waits for the noVNC endpoint, and runs
-CLI version/engine smoke tests after both images build.
+CI builds both images, runs the CLI version/engine smoke commands, and waits
+for the desktop container's noVNC endpoint. See [`DOCKER.md`](DOCKER.md) for
+container details.
+
+## Development setup
+
+Windows builds use the pinned official `llvm-mingw` UCRT toolchain and Rust's
+`x86_64-pc-windows-gnullvm` target. MSVC, Visual Studio, `cl.exe`, and
+traditional MinGW GCC are not supported. Full installation and verification
+steps are in [`BUILDING.md`](BUILDING.md).
+
+Prerequisites:
+
+- Windows 10/11 x64.
+- Rustup with the `stable-x86_64-pc-windows-gnullvm` toolchain, `rustfmt`, and
+  `clippy`.
+- Pinned `llvm-mingw` release `20261215` extracted locally, with its `bin`
+  directory on `PATH` ahead of any other toolchain.
+- `ffmpeg`/`ffprobe` on `PATH` for media-related manual testing.
+- Inno Setup 7 only if you want to build the installer locally.
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --component clippy,rustfmt
+rustup target add --toolchain stable-x86_64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
+$llvm = "C:\rust\llvm-mingw-20261215-ucrt-x86_64"
+$env:Path = "$llvm\bin;$env:Path"
+$env:CC_x86_64_pc_windows_gnullvm = "x86_64-w64-mingw32-clang"
+$env:CXX_x86_64_pc_windows_gnullvm = "x86_64-w64-mingw32-clang++"
+$env:AR_x86_64_pc_windows_gnullvm = "llvm-ar"
+```
+
+`.cargo/config.toml` selects `x86_64-w64-mingw32-clang` and `llvm-ar` for the
+gnullvm target. Verify that `x86_64-w64-mingw32-clang.exe`, `llvm-ar.exe`, and
+`ld.lld.exe` resolve inside the pinned llvm-mingw directory before building.
 
 ## Build from source
 
-Windows builds use the pinned llvm-mingw UCRT toolchain and target
-`x86_64-pc-windows-gnullvm`. See [`BUILDING.md`](BUILDING.md) for installation,
-compiler verification, installer, and troubleshooting details.
-
 ```powershell
-$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings
 cargo test --workspace --target x86_64-pc-windows-gnullvm --locked
 cargo build --release --locked --target x86_64-pc-windows-gnullvm -p subsync-cli -p subsync-desktop -p subsync-updater
 ```
 
-The release workflow additionally verifies the pinned compiler archive, rejects
-GCC/MSVC linker invocations, runs CLI/updater smoke tests, generates license
-text, builds the installer and portable ZIP, validates WinGet manifests, and
-publishes tag releases.
+Release binaries are written to `target\x86_64-pc-windows-gnullvm\release\`.
+The installer can then be built with Inno Setup as described in
+[`BUILDING.md`](BUILDING.md).
+
+## Tests and quality gates
+
+- `cargo fmt --all -- --check` verifies formatting.
+- `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings`
+  treats all warnings as errors.
+- `cargo test --workspace --target x86_64-pc-windows-gnullvm --locked` runs
+  unit, property, and CLI integration tests, including real-file format,
+  encoding, corruption, read-only, and Unicode-path coverage.
+- [`TESTING_PLAN.md`](TESTING_PLAN.md) is the release acceptance checklist and
+  [`TESTING.md`](TESTING.md) records test strategy.
+- [`QA_REPORT.md`](QA_REPORT.md) records the latest verification evidence,
+  performance measurements, findings, and limitations.
+
+## CI/CD
+
+Two GitHub Actions workflows validate the project:
+
+- **`ci.yml` — Windows CI and Release:** runs on pushes to `main`, `feat/**`,
+  and `fix/**`, pull requests to `main`, tags `v*`, and manual dispatch.
+  - Every run verifies the pinned `llvm-mingw` archive checksum, installs the
+    gnullvm toolchain, runs formatting, Clippy with warnings denied, the full
+    workspace test suite, and a verbose release build. The build log is checked
+    to fail on unexpected GCC/MSVC compiler or linker invocations, and the
+    resolved clang/LLD paths must come from the pinned toolchain.
+  - It smoke-tests the release CLI (`--version`, `engines --json`) and updater
+    (`--version`), then generates the third-party license bundle.
+  - Packaging, artifact upload, and release publication run **only** for
+    `v*` tags. Packaged steps verify that the tag matches the workspace version
+    in `Cargo.toml`, build the portable ZIP and Inno Setup installer, create
+    `.sha256` files, and generate and (when available) validate the WinGet
+    manifests.
+  - The `publish` job runs only for tags, only after the Windows job succeeds,
+    and is the only job with `contents: write` permission. It publishes the
+    installer, portable ZIP, checksums, and WinGet YAML files with generated
+    release notes.
+- **`docker.yml` — Docker validation:** builds the desktop and CLI images,
+  runs CLI version/engine smoke tests, starts the desktop container, and probes
+  the noVNC endpoint.
+
+Development pushes and pull requests never publish a release. Workflows use
+pinned action commit SHAs and least-privilege `contents: read` permissions by
+default.
+
+## Release and versioning
+
+SubSync uses semantic versioning (`MAJOR.MINOR.PATCH`). The version lives in
+`[workspace.package].version` in `Cargo.toml`; user-facing default version
+strings and packaging examples are kept in sync with it.
+
+To publish a release:
+
+1. Update `version` in `Cargo.toml`, refresh `Cargo.lock` by running a build or
+   `cargo check`, and update explicit version examples in docs/packaging
+   defaults.
+2. Update `CHANGELOG.md` and commit the change on a feature branch.
+3. Verify the quality gates locally and push the branch; confirm CI is green.
+4. Create and push a matching tag:
+
+   ```powershell
+   git tag vMAJOR.MINOR.PATCH
+   git push origin vMAJOR.MINOR.PATCH
+   ```
+
+Tagged builds publish only after the Windows job validates the build and the
+tag matches the workspace version. Tags that do not match `Cargo.toml` fail
+the packaging step.
 
 ## Architecture
 
@@ -196,40 +397,42 @@ flowchart LR
 ```
 
 Workspace boundaries are documented in [`ARCHITECTURE.md`](ARCHITECTURE.md).
-Design decisions and licensing provenance live under [`docs/decisions`](docs/decisions).
+Design decisions and licensing provenance live under
+[`docs/decisions`](docs/decisions).
 
-## Testing and quality
+## Troubleshooting
 
-The release checklist is [`TESTING_PLAN.md`](TESTING_PLAN.md). The core local
-gates are formatting, Clippy with warnings denied, the full Rust workspace test
-suite, a Windows-targeted release build, CLI/updater smoke tests, installer
-install/upgrade/uninstall coverage, portable ZIP inspection, and WinGet
-validation. The legacy Python baseline is documented historically and is not a
-release gate.
+**Media synchronization fails.** Ensure `ffmpeg -version` and
+`ffprobe -version` work from the same shell or desktop session that launches
+SubSync, and that both tools are on `PATH`.
 
-## Troubleshooting and FAQ
+**Why is an update unavailable or failing?** The updater accepts only stable
+GitHub Releases with `vMAJOR.MINOR.PATCH` tags, official HTTPS GitHub asset
+URLs, and an exact matching SHA-256 file. Check network access to
+`api.github.com` and `github.com`, confirm `curl.exe` is available, and make
+sure `subsync-updater.exe` is next to `subsync-desktop.exe`. Update errors are
+shown in the app and never run an unverified download.
 
-**Why does media synchronization fail?** Ensure `ffmpeg -version` and
-`ffprobe -version` work from the same shell that launches SubSync.
+**Why does the installer not pin SubSync to the taskbar?** Windows 10/11 does
+not expose a supported API for silent taskbar pinning. Pin the app manually
+from the Start Menu or from its running taskbar button.
 
-**Why is an update unavailable?** The updater only accepts stable GitHub
-Releases, HTTPS GitHub asset URLs, and an exact matching SHA-256 file. Check
-network access to `api.github.com` and `github.com`.
+**Why is `alass` unavailable?** Windows release packages bundle `alass-cli.exe`
+under `resources/alass-bin`. Portable installs must keep that directory beside
+the executables.
 
-**Why is `alass` unavailable?** Windows release packages include it under
-`resources/alass-bin`. Portable installs must keep that directory beside the
-executables.
+**Why is WinGet not finding a new version?** Release assets include generated
+WinGet manifests, but WinGet only serves manifests accepted into the community
+source. If the new version is not indexed yet, install from the GitHub Release
+installer or portable ZIP.
 
 **Why did a release tag fail?** The tag must be `vMAJOR.MINOR.PATCH` and match
-the workspace version in `Cargo.toml`.
+the workspace version in `Cargo.toml`; packaging also requires the pinned
+llvm-mingw build, Inno Setup, and the bundled `alass` resource.
 
-## Roadmap
-
-- Expand the native synchronization engine toward broader ffsubsync parity.
-- Improve media-track selection and needs-review explanations in the GUI.
-- Add signed Windows artifacts when a signing certificate is configured.
-- Submit validated WinGet manifests to the community repository for indexing.
-- Keep Docker desktop and CLI runtime validation part of the release gates.
+**Why does Windows SmartScreen warn about the installer?** Current release
+binaries are not Authenticode-signed. Verify the downloaded asset against the
+published `.sha256` file until signing is configured.
 
 ## Contributing
 
@@ -245,40 +448,6 @@ attribution is recorded in [`NOTICE`](NOTICE), and generated Rust dependency
 licenses are included in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
 SubSync uses the Slint toolkit, Rust ecosystem crates, `ffmpeg`/`ffprobe`, and
 the optional GPL-licensed `alass` binary.
-
-## Delivery report
-
-- **Repository:** [github.com/OsirisLord/SubSync](https://github.com/OsirisLord/SubSync)
-- **Original identity issue:** the repository still contained the upstream
-  AutoSubSync Python tree, screenshots, legacy changelog, and build metadata,
-  so the visible project identity did not match the independent Rust rewrite.
-- **Independent identity:** the Rust workspace, SubSync logo, geometric icon
-  system, self-contained UI assets, packaging names, updater URLs, and
-  documentation now use `OsirisLord/SubSync`; only licensing/provenance
-  references retain the upstream name.
-- **GitHub Actions:** pinned Rust/llvm-mingw verification, Rust 2024 builds,
-  Windows packaging/checksums/WinGet validation, and Docker build plus runtime
-  smoke tests are defined in CI.
-- **Docker:** both images build in CI; the CLI image runs version/engine smoke
-  tests and the desktop image is checked through its noVNC endpoint.
-- **Rust modernization:** the workspace now uses edition 2024 and resolver 3,
-  with the existing error, ownership, testing, and linting conventions retained.
-- **GUI:** completed Sync, Shift, Convert, Batch, settings, theme, status,
-  progress, cancellation, logs, update, modal dismissal, and empty-state flows.
-- **Branding:** created the original `subsync-mark.svg` and matching SVG
-  navigation/action icons under `apps/desktop/ui/assets`, embedded at build time.
-- **Documentation:** replaced the legacy README with project-aware install,
-  usage, configuration, architecture, Docker, testing, troubleshooting,
-  roadmap, contribution, and support information.
-- **Verification:** run `cargo fmt --all -- --check`, Clippy with warnings
-  denied, the workspace test suite, targeted desktop check, release build,
-  CLI/updater smoke tests, package validation, and Docker CI runtime checks.
-- **Commit/push:** committed and pushed to
-  `feat/rust-architecture-and-gui-modernization`; no history rewrite is
-  required.
-- **Known limitations:** Windows is the primary packaged target; media jobs
-  still require `ffmpeg`/`ffprobe`; Authenticode signing and WinGet community
-  indexing remain release-operator steps.
 
 ## Support SubSync
 

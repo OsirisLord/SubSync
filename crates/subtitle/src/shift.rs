@@ -32,6 +32,21 @@ pub fn format_ass_time(total_ms: i64) -> String {
     format!("{h}:{m:02}:{s:02}.{cs:02}")
 }
 
+/// Combine timestamp components into milliseconds using checked arithmetic.
+///
+/// Returns `None` when any component is negative or the total would overflow
+/// `i64`, so malformed/crafted subtitles can never panic the parser.
+fn checked_ms(hours: i64, minutes: i64, seconds: i64, millis: i64) -> Option<i64> {
+    if hours < 0 || minutes < 0 || seconds < 0 || millis < 0 {
+        return None;
+    }
+    hours
+        .checked_mul(3_600_000)?
+        .checked_add(minutes.checked_mul(60_000)?)?
+        .checked_add(seconds.checked_mul(1_000)?)?
+        .checked_add(millis)
+}
+
 /// Parse SRT/VTT timestamp (`HH:MM:SS,mmm`, `HH:MM:SS.mmm`, or short VTT `MM:SS.mmm`).
 #[must_use]
 pub fn parse_hms_ms(s: &str) -> Option<i64> {
@@ -40,6 +55,9 @@ pub fn parse_hms_ms(s: &str) -> Option<i64> {
         Some((a, b)) => (a, b),
         None => (normalized.as_str(), "0"),
     };
+    if !ms_part.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let ms_str: String = format!("{:0<3}", &ms_part[..ms_part.len().min(3)]);
     let ms: i64 = ms_str.parse().ok()?;
     let parts: Vec<&str> = main.split(':').collect();
@@ -48,12 +66,12 @@ pub fn parse_hms_ms(s: &str) -> Option<i64> {
             let h: i64 = h.parse().ok()?;
             let m: i64 = m.parse().ok()?;
             let sec: i64 = sec.parse().ok()?;
-            Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + ms)
+            checked_ms(h, m, sec, ms)
         }
         [m, sec] => {
             let m: i64 = m.parse().ok()?;
             let sec: i64 = sec.parse().ok()?;
-            Some(m * 60_000 + sec * 1_000 + ms)
+            checked_ms(0, m, sec, ms)
         }
         _ => None,
     }
@@ -67,22 +85,26 @@ pub fn parse_ass_time(s: &str) -> Option<i64> {
         Some((a, b)) => (a, b),
         None => (normalized.as_str(), "0"),
     };
+    if !frac_part.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let mut parts = main.split(':');
     let h: i64 = parts.next()?.parse().ok()?;
     let m: i64 = parts.next()?.parse().ok()?;
     let sec: i64 = parts.next()?.parse().ok()?;
-    let frac: i64 = frac_part.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
     let ms = match frac_part.len() {
         0 => 0,
-        1 => frac * 100,
-        2 => frac * 10,
+        1 => frac_part.parse::<i64>().ok()? * 100,
+        2 => frac_part.parse::<i64>().ok()? * 10,
         _ => {
             // Three or more digits: keep millisecond precision (first three digits).
-            let digits: String = frac_part.chars().take(3).collect();
-            digits.parse().ok()?
+            frac_part[..3].parse::<i64>().ok()?
         }
     };
-    Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + ms)
+    checked_ms(h, m, sec, ms)
 }
 
 /// Shift subtitle content by `offset_ms` milliseconds.
@@ -112,8 +134,12 @@ fn shift_arrow_times(text: &str, offset_ms: i64, sep: char) -> String {
             .expect("valid arrow regex")
     });
     re.replace_all(text, |caps: &Captures<'_>| {
-        let start = parse_hms_ms(&caps[1]).unwrap_or(0) + offset_ms;
-        let end = parse_hms_ms(&caps[3]).unwrap_or(0) + offset_ms;
+        let start = parse_hms_ms(&caps[1])
+            .unwrap_or(0)
+            .saturating_add(offset_ms);
+        let end = parse_hms_ms(&caps[3])
+            .unwrap_or(0)
+            .saturating_add(offset_ms);
         format!(
             "{}{}{}",
             format_hms_ms(start, sep),
@@ -131,8 +157,12 @@ fn shift_ass(text: &str, offset_ms: i64) -> String {
             .expect("valid ass regex")
     });
     re.replace_all(text, |caps: &Captures<'_>| {
-        let start = parse_ass_time(&caps[1]).unwrap_or(0) + offset_ms;
-        let end = parse_ass_time(&caps[2]).unwrap_or(0) + offset_ms;
+        let start = parse_ass_time(&caps[1])
+            .unwrap_or(0)
+            .saturating_add(offset_ms);
+        let end = parse_ass_time(&caps[2])
+            .unwrap_or(0)
+            .saturating_add(offset_ms);
         format!("{},{}", format_ass_time(start), format_ass_time(end))
     })
     .into_owned()
@@ -146,7 +176,9 @@ fn microdvd_header_fps(text: &str) -> Option<f64> {
     for line in text.lines() {
         if let Some(caps) = re.captures(line.trim())
             && let Ok(fps) = caps[1].parse::<f64>()
+            && fps.is_finite()
             && fps > 0.0
+            && fps <= 10_000.0
         {
             return Some(fps);
         }
@@ -171,12 +203,12 @@ fn shift_microdvd(text: &str, offset_ms: i64) -> String {
             out.push(line.to_string());
             continue;
         }
-        if let Some(caps) = re.captures(trimmed) {
-            let start: i64 = caps[1].parse().unwrap_or(0);
-            let end: i64 = caps[2].parse().unwrap_or(0);
+        if let Some(caps) = re.captures(trimmed)
+            && let (Ok(start), Ok(end)) = (caps[1].parse::<i64>(), caps[2].parse::<i64>())
+        {
             let body = &caps[3];
-            let new_start = (start + frame_delta).max(0);
-            let new_end = (end + frame_delta).max(0);
+            let new_start = start.saturating_add(frame_delta).max(0);
+            let new_end = end.saturating_add(frame_delta).max(0);
             out.push(format!("{{{new_start}}}{{{new_end}}}{body}"));
         } else {
             out.push(line.to_string());
@@ -196,8 +228,12 @@ fn shift_sbv(text: &str, offset_ms: i64) -> String {
             .expect("valid sbv regex")
     });
     re.replace_all(text, |caps: &Captures<'_>| {
-        let start = parse_hms_ms(&caps[1]).unwrap_or(0) + offset_ms;
-        let end = parse_hms_ms(&caps[2]).unwrap_or(0) + offset_ms;
+        let start = parse_hms_ms(&caps[1])
+            .unwrap_or(0)
+            .saturating_add(offset_ms);
+        let end = parse_hms_ms(&caps[2])
+            .unwrap_or(0)
+            .saturating_add(offset_ms);
         format!("{},{}", format_sbv_time(start), format_sbv_time(end))
     })
     .into_owned()
@@ -223,11 +259,15 @@ fn shift_stl(text: &str, offset_ms: i64) -> String {
         if parts.len() != 4 {
             return 0;
         }
-        let h: i64 = parts[0].parse().unwrap_or(0);
-        let m: i64 = parts[1].parse().unwrap_or(0);
-        let s: i64 = parts[2].parse().unwrap_or(0);
-        let f: i64 = parts[3].parse().unwrap_or(0);
-        h * 3_600_000 + m * 60_000 + s * 1_000 + f * 40
+        let (Ok(h), Ok(m), Ok(s), Ok(f)) = (
+            parts[0].parse::<i64>(),
+            parts[1].parse::<i64>(),
+            parts[2].parse::<i64>(),
+            parts[3].parse::<i64>(),
+        ) else {
+            return 0;
+        };
+        checked_ms(h, m, s, f.saturating_mul(40)).unwrap_or(0)
     };
     let format = |total_ms: i64| -> String {
         let clamped = total_ms.max(0);
@@ -238,8 +278,8 @@ fn shift_stl(text: &str, offset_ms: i64) -> String {
         format!("{h:02}:{m:02}:{s:02}:{f:02}")
     };
     re.replace_all(text, |caps: &Captures<'_>| {
-        let start = (parse(&caps[1]) + offset_ms).max(0);
-        let end = (parse(&caps[2]) + offset_ms).max(0);
+        let start = parse(&caps[1]).saturating_add(offset_ms).max(0);
+        let end = parse(&caps[2]).saturating_add(offset_ms).max(0);
         format!("{} , {}{}", format(start), format(end), &caps[3])
     })
     .into_owned()
@@ -251,7 +291,7 @@ fn shift_smi(text: &str, offset_ms: i64) -> String {
         RE.get_or_init(|| Regex::new(r"(?i)<SYNC\s+Start=(\d+)").expect("valid smi sync regex"));
     re.replace_all(text, |caps: &Captures<'_>| {
         let start: i64 = caps[1].parse().unwrap_or(0);
-        format!("<SYNC Start={}", (start + offset_ms).max(0))
+        format!("<SYNC Start={}>", start.saturating_add(offset_ms).max(0))
     })
     .into_owned()
 }
@@ -266,38 +306,36 @@ fn ttml_tick_rate(text: &str) -> f64 {
         .unwrap_or(1.0)
 }
 
+/// Convert a finite floating-point millisecond value into a saturated `i64`.
+fn f64_ms(value: f64) -> Option<i64> {
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.round() as i64)
+}
+
+fn parse_f64_ms(raw: &str, scale: f64) -> Option<i64> {
+    let value = raw.trim().parse::<f64>().ok()?;
+    f64_ms(value * scale)
+}
+
 fn parse_ttml_value(value: &str, tick_rate: f64) -> Option<i64> {
     let v = value.trim();
     if let Some(rest) = v.strip_suffix("ms") {
-        return rest.trim().parse::<f64>().ok().map(|x| x.round() as i64);
+        return parse_f64_ms(rest, 1.0);
     }
     if let Some(rest) = v.strip_suffix('s') {
-        return rest
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|x| (x * 1000.0).round() as i64);
+        return parse_f64_ms(rest, 1_000.0);
     }
     if let Some(rest) = v.strip_suffix('m') {
-        return rest
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|x| (x * 60_000.0).round() as i64);
+        return parse_f64_ms(rest, 60_000.0);
     }
     if let Some(rest) = v.strip_suffix('h') {
-        return rest
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|x| (x * 3_600_000.0).round() as i64);
+        return parse_f64_ms(rest, 3_600_000.0);
     }
     if let Some(rest) = v.strip_suffix('t') {
-        return rest
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|x| (x * 1000.0 / tick_rate).round() as i64);
+        let ticks = rest.trim().parse::<f64>().ok()?;
+        return f64_ms(ticks * 1_000.0 / tick_rate);
     }
     if v.matches(':').count() == 3 {
         let parts: Vec<&str> = v.split(':').collect();
@@ -306,15 +344,14 @@ fn parse_ttml_value(value: &str, tick_rate: f64) -> Option<i64> {
             let m: i64 = parts[1].parse().ok()?;
             let s: i64 = parts[2].parse().ok()?;
             let frames: f64 = parts[3].parse().ok()?;
-            return Some(
-                h * 3_600_000 + m * 60_000 + s * 1_000 + (frames / 25.0 * 1000.0).round() as i64,
-            );
+            let frame_ms = f64_ms(frames / 25.0 * 1000.0)?;
+            return checked_ms(h, m, s, frame_ms);
         }
     }
     if v.contains(':') {
         return parse_hms_ms(v);
     }
-    v.parse::<f64>().ok().map(|x| (x * 1000.0).round() as i64)
+    parse_f64_ms(v, 1_000.0)
 }
 
 fn format_seconds_trimmed(ms: i64) -> String {
@@ -345,12 +382,18 @@ fn format_ttml_shifted(original: &str, shifted_ms: i64, tick_rate: f64) -> Strin
     if let Some(rest) = v.strip_suffix('m')
         && rest.trim().parse::<f64>().is_ok()
     {
-        return format!("{}m", format_seconds_trimmed(shifted_ms * 60));
+        return format!(
+            "{}m",
+            format_seconds_trimmed(shifted_ms.max(0).saturating_mul(60))
+        );
     }
     if let Some(rest) = v.strip_suffix('h')
         && rest.trim().parse::<f64>().is_ok()
     {
-        return format!("{}h", format_seconds_trimmed(shifted_ms * 3600));
+        return format!(
+            "{}h",
+            format_seconds_trimmed(shifted_ms.max(0).saturating_mul(3600))
+        );
     }
     if v.matches(':').count() == 3 && !v.contains('.') && !v.contains(',') {
         let clamped = shifted_ms.max(0);
@@ -377,7 +420,7 @@ fn shift_ttml_times(text: &str, offset_ms: i64) -> String {
         let Some(ms) = parse_ttml_value(original, tick_rate) else {
             return caps[0].to_string();
         };
-        let shifted = (ms + offset_ms).max(0);
+        let shifted = ms.saturating_add(offset_ms).max(0);
         format!(
             "{}=\"{}\"",
             &caps[1],
@@ -465,11 +508,61 @@ mod tests {
         assert!(shifted.contains("end=\"6.25s\""));
     }
 
+    #[test]
+    fn malformed_timestamps_and_extreme_offsets_do_not_panic() {
+        assert_eq!(parse_hms_ms("999999999999999999:00:00,000"), None);
+        // Long fractional parts truncate to the first three digits (ms precision).
+        assert_eq!(parse_hms_ms("00:00:00,999999999999999999999"), Some(999));
+        assert_eq!(parse_ass_time("999999999999999999:00:00.00"), None);
+        assert_eq!(parse_ass_time("1:2:3:4.00"), None);
+
+        // Extreme offsets saturate rather than overflowing in debug or release.
+        for offset in [i64::MAX, i64::MIN] {
+            let srt = "1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+            let shifted = shift_subtitle_text(srt, SubtitleFormat::Srt, offset).unwrap();
+            assert!(shifted.contains("-->"));
+            let ass = "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n";
+            let shifted = shift_subtitle_text(ass, SubtitleFormat::Ass, offset).unwrap();
+            assert!(shifted.contains("Dialogue:"));
+            let sbv = "0:00:01.000,0:00:02.000\nHi\n";
+            let shifted = shift_subtitle_text(sbv, SubtitleFormat::Sbv, offset).unwrap();
+            assert!(shifted.contains(','));
+            let stl = "00:00:01:00,00:00:02:00,Hi\n";
+            let shifted = shift_subtitle_text(stl, SubtitleFormat::Stl, offset).unwrap();
+            assert!(shifted.contains(','));
+            let smi = "<SAMI><SYNC Start=9223372036854775807><P>Hi</P></SYNC></SAMI>";
+            let shifted = shift_subtitle_text(smi, SubtitleFormat::Smi, offset).unwrap();
+            assert!(shifted.contains("<SYNC Start="));
+            let sub = "{1}{1}25.000\n{9223372036854775807}{9223372036854775807}Hi\n";
+            let shifted = shift_subtitle_text(sub, SubtitleFormat::Sub, offset).unwrap();
+            assert!(shifted.contains("Hi"));
+            let ttml = r#"<tt xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ttp:tickRate="1000"><body><div><p begin="1e30m" end="1e30h">X</p></div></body></tt>"#;
+            let shifted = shift_subtitle_text(ttml, SubtitleFormat::Ttml, offset).unwrap();
+            assert!(shifted.contains("begin="));
+        }
+    }
+
     proptest! {
         #[test]
         fn format_parse_hms_roundtrip(ms in 0i64..359_999_999i64) {
             let formatted = format_hms_ms(ms, ',');
             prop_assert_eq!(parse_hms_ms(&formatted), Some(ms));
+        }
+
+        #[test]
+        fn arbitrary_shift_never_panics(text in ".*", offset in any::<i64>()) {
+            for format in [
+                SubtitleFormat::Srt,
+                SubtitleFormat::Vtt,
+                SubtitleFormat::Ass,
+                SubtitleFormat::Sub,
+                SubtitleFormat::Ttml,
+                SubtitleFormat::Sbv,
+                SubtitleFormat::Stl,
+                SubtitleFormat::Smi,
+            ] {
+                let _ = shift_subtitle_text(&text, format, offset);
+            }
         }
     }
 }
