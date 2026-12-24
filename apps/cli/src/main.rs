@@ -17,10 +17,17 @@ use subsync_config::{
 use subsync_core::{
     EngineId, OutputEncoding, PartialFileHash, SaveMode, SyncOutcome, SyncStatus,
     compute_partial_hash, is_subtitle_file, pair_folder, pair_folders, pair_paths,
+    pick_unique_path,
 };
 use subsync_jobs::{
-    SyncJobOptions, TextJobOptions, configured_engine, convert_file, execute_sync, shift_file,
+    SyncJobOptions, TextJobOptions, configured_engine, convert_file, execute_sync,
+    normalize_encoding_file, repair_file, repair_subtitle_in_place, retime_file, shift_file,
 };
+use subsync_media::{
+    extract_subtitle_stream, is_image_subtitle_codec, probe_subtitles, select_subtitle_stream,
+};
+use subsync_subtitle::repair::{RepairOptions, RepairReport, repair_preserves_format};
+use subsync_subtitle::retime::fps_factor;
 use subsync_synchronization::default_engines;
 
 #[derive(Parser)]
@@ -199,6 +206,87 @@ enum Commands {
         #[arg(long, value_enum, default_value = "utf8-bom")]
         output_encoding: OutputEncodingArg,
     },
+    /// Repair common subtitle issues (overlaps, short durations, fast reading,
+    /// optional hearing-impaired tag stripping) without touching timestamps
+    /// beyond the repairs themselves.
+    Repair {
+        subtitle: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        encoding: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long, value_enum, default_value = "utf8-bom")]
+        output_encoding: OutputEncodingArg,
+        /// Minimum cue duration in milliseconds (0 disables).
+        #[arg(long, default_value_t = 700)]
+        min_duration_ms: i64,
+        /// Minimum gap between cues in milliseconds.
+        #[arg(long, default_value_t = 80)]
+        min_gap_ms: i64,
+        /// Maximum reading speed in characters per second (0 disables).
+        #[arg(long, default_value_t = 21.0)]
+        max_cps: f64,
+        /// Do not trim overlapping cues.
+        #[arg(long)]
+        no_fix_overlaps: bool,
+        /// Strip hearing-impaired annotations such as `[music]`.
+        #[arg(long)]
+        strip_hi: bool,
+    },
+    /// Linearly retime a subtitle for wrong-FPS drift, by factor or FPS pair.
+    Retime {
+        subtitle: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Multiply every timestamp by this factor (e.g. 0.959).
+        #[arg(long)]
+        factor: Option<f64>,
+        /// Source frame rate (use with --to-fps), e.g. 23.976.
+        #[arg(long)]
+        from_fps: Option<f64>,
+        /// Target frame rate (use with --from-fps), e.g. 25.
+        #[arg(long)]
+        to_fps: Option<f64>,
+        #[arg(long)]
+        encoding: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        #[arg(long, value_enum, default_value = "utf8-bom")]
+        output_encoding: OutputEncodingArg,
+    },
+    /// Normalize a subtitle to clean UTF-8, fixing wrong-encoding mojibake.
+    Normalize {
+        subtitle: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        encoding: Option<String>,
+        #[arg(long)]
+        lang: Option<String>,
+        /// Write a UTF-8 BOM at the start of the output.
+        #[arg(long)]
+        bom: bool,
+    },
+    /// List or extract embedded text subtitle streams from a video container
+    /// using `ffprobe`/`ffmpeg`. Image-based streams (PGS/VobSub) are reported
+    /// as needing OCR and are not extracted.
+    Extract {
+        video: PathBuf,
+        /// Only list embedded subtitle streams; do not extract.
+        #[arg(long)]
+        list: bool,
+        /// Extract this container stream index (see --list).
+        #[arg(long)]
+        stream: Option<usize>,
+        /// Pick the first extractable stream with this language tag (e.g. tr).
+        #[arg(long)]
+        lang: Option<String>,
+        /// Output subtitle path (defaults to next to the video).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Pair reference media files and subtitle files by filename similarity.
     Pair {
         #[arg(long, required = true)]
@@ -270,6 +358,12 @@ enum Commands {
         /// Keep processing after an individual sync failure.
         #[arg(long)]
         continue_on_error: bool,
+        /// Repair each synced subtitle in place after a successful sync.
+        #[arg(long)]
+        repair: bool,
+        /// When used with --repair, strip hearing-impaired annotations.
+        #[arg(long)]
+        strip_hi: bool,
         /// Additional arguments forwarded to the selected engine.
         #[arg(long, allow_hyphen_values = true)]
         arg: Vec<String>,
@@ -513,6 +607,8 @@ fn handle_batch(
     mark_processed: bool,
     no_mark_processed: bool,
     continue_on_error: bool,
+    repair: bool,
+    strip_hi: bool,
     save_mode: Option<SaveModeArg>,
     save_folder: Option<PathBuf>,
     custom_args: &[String],
@@ -744,6 +840,20 @@ fn handle_batch(
             failed_count += 1;
         }
 
+        let mut repair_report: Option<RepairReport> = None;
+        if ok && repair {
+            if let Some(output) = outcome.output_path.as_deref() {
+                let repair_opts = RepairOptions {
+                    strip_hi,
+                    ..Default::default()
+                };
+                match repair_subtitle_in_place(Path::new(output), &repair_opts) {
+                    Ok(report) => repair_report = Some(report),
+                    Err(err) => eprintln!("warning: repair failed for {output}: {err}"),
+                }
+            }
+        }
+
         if cli.json {
             let line = batch_json_line(
                 ok,
@@ -752,6 +862,7 @@ fn handle_batch(
                 &reference,
                 outcome,
                 result.needs_review,
+                repair_report.as_ref(),
             );
             println!("{}", serde_json::to_string(&line)?);
         } else if ok {
@@ -760,6 +871,11 @@ fn handle_batch(
                 outcome.output_path.as_deref().unwrap_or("<none>"),
                 outcome.elapsed_ms
             );
+            if let Some(report) = repair_report.as_ref()
+                && report.changed()
+            {
+                println!("  repaired: {} cue(s)", report.cues_out);
+            }
             if result.needs_review {
                 eprintln!("warning: needs review");
             }
@@ -819,8 +935,9 @@ fn batch_json_line(
     reference: &Path,
     outcome: &SyncOutcome,
     needs_review: bool,
+    repair: Option<&RepairReport>,
 ) -> Value {
-    json!({
+    let mut line = json!({
         "ok": ok,
         "skipped": skipped,
         "input": subtitle,
@@ -831,6 +948,27 @@ fn batch_json_line(
         "returncode": outcome_returncode(outcome),
         "elapsed_ms": outcome.elapsed_ms,
         "needs_review": needs_review,
+    });
+    if let Some(report) = repair
+        && let Some(obj) = line.as_object_mut()
+    {
+        obj.insert("repair".to_string(), repair_report_json(report));
+    }
+    line
+}
+
+fn repair_report_json(report: &RepairReport) -> Value {
+    json!({
+        "changed": report.changed(),
+        "cues_in": report.cues_in,
+        "cues_out": report.cues_out,
+        "overlaps_fixed": report.overlaps_fixed,
+        "durations_extended": report.durations_extended,
+        "cues_shortened": report.cues_shortened,
+        "cps_extended": report.cps_extended,
+        "cps_exceeded": report.cps_exceeded,
+        "hi_annotations_removed": report.hi_annotations_removed,
+        "empty_cues_removed": report.empty_cues_removed,
     })
 }
 
@@ -1076,6 +1214,365 @@ fn run(cli: &Cli) -> Result<i32> {
                 }
             }
         }
+        Commands::Repair {
+            subtitle,
+            output,
+            encoding,
+            lang,
+            output_encoding,
+            min_duration_ms,
+            min_gap_ms,
+            max_cps,
+            no_fix_overlaps,
+            strip_hi,
+        } => {
+            let (_, cfg) = load_config(cli.config_file.as_deref())?;
+            if !subtitle.exists() {
+                bail!("Subtitle not found: {}", subtitle.display());
+            }
+            let preserves = subsync_core::SubtitleFormat::from_path(subtitle)
+                .is_some_and(repair_preserves_format);
+            let out_path = output.clone().unwrap_or_else(|| {
+                default_out_path(
+                    subtitle,
+                    "_repaired",
+                    if preserves { None } else { Some("srt") },
+                )
+            });
+            let opts = TextJobOptions {
+                encoding_override: encoding.clone(),
+                language_hint: lang.clone(),
+                output_encoding: Some((*output_encoding).into()),
+            };
+            let repair_opts = RepairOptions {
+                fix_overlaps: !*no_fix_overlaps,
+                min_duration_ms: *min_duration_ms,
+                min_gap_ms: *min_gap_ms,
+                max_cps: *max_cps,
+                strip_hi: *strip_hi,
+            };
+            let started = Instant::now();
+            match repair_file(&cfg, subtitle, &out_path, &opts, &repair_opts) {
+                Ok(res) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": true,
+                                "input": subtitle,
+                                "output": res.output_path,
+                                "message": res.message,
+                                "report": repair_report_json(&res.report),
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        println!(
+                            "Repaired -> {} ({})",
+                            res.output_path.display(),
+                            res.message
+                        );
+                    }
+                    Ok(0)
+                }
+                Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": false,
+                                "input": subtitle,
+                                "output": Value::Null,
+                                "message": err.to_string(),
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Repair failed: {err}");
+                    }
+                    Ok(1)
+                }
+            }
+        }
+        Commands::Retime {
+            subtitle,
+            output,
+            factor,
+            from_fps,
+            to_fps,
+            encoding,
+            lang,
+            output_encoding,
+        } => {
+            let (_, cfg) = load_config(cli.config_file.as_deref())?;
+            if !subtitle.exists() {
+                bail!("Subtitle not found: {}", subtitle.display());
+            }
+            let factor = match (factor, from_fps, to_fps) {
+                (Some(f), None, None) => *f,
+                (None, Some(from), Some(to)) => match fps_factor(*from, *to) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        if cli.json {
+                            println!(
+                                "{}",
+                                serde_json::to_string(&json!({
+                                    "ok": false,
+                                    "input": subtitle,
+                                    "output": Value::Null,
+                                    "message": err.to_string(),
+                                    "elapsed_ms": 0,
+                                }))?
+                            );
+                            return Ok(1);
+                        }
+                        bail!("{err}");
+                    }
+                },
+                _ => bail!("retime needs either --factor or both --from-fps and --to-fps"),
+            };
+            let out_path = output
+                .clone()
+                .unwrap_or_else(|| default_out_path(subtitle, "_retimed", None));
+            let opts = TextJobOptions {
+                encoding_override: encoding.clone(),
+                language_hint: lang.clone(),
+                output_encoding: Some((*output_encoding).into()),
+            };
+            let started = Instant::now();
+            match retime_file(&cfg, subtitle, factor, &out_path, &opts) {
+                Ok(res) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": true,
+                                "input": subtitle,
+                                "output": res.output_path,
+                                "factor": factor,
+                                "message": res.message,
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        println!("Retimed (x{factor:.6}) -> {}", res.output_path.display());
+                    }
+                    Ok(0)
+                }
+                Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": false,
+                                "input": subtitle,
+                                "output": Value::Null,
+                                "factor": factor,
+                                "message": err.to_string(),
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Retime failed: {err}");
+                    }
+                    Ok(1)
+                }
+            }
+        }
+        Commands::Normalize {
+            subtitle,
+            output,
+            encoding,
+            lang,
+            bom,
+        } => {
+            let (_, cfg) = load_config(cli.config_file.as_deref())?;
+            if !subtitle.exists() {
+                bail!("Subtitle not found: {}", subtitle.display());
+            }
+            let out_path = output
+                .clone()
+                .unwrap_or_else(|| default_out_path(subtitle, "_utf8", None));
+            let opts = TextJobOptions {
+                encoding_override: encoding.clone(),
+                language_hint: lang.clone(),
+                output_encoding: None,
+            };
+            let started = Instant::now();
+            match normalize_encoding_file(&cfg, subtitle, &out_path, &opts, *bom) {
+                Ok(res) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": true,
+                                "input": subtitle,
+                                "output": res.output_path,
+                                "source_encoding": res.source_encoding,
+                                "mojibake_repaired": res.mojibake_repaired,
+                                "message": res.message,
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        println!(
+                            "Normalized -> {} ({})",
+                            res.output_path.display(),
+                            res.message
+                        );
+                    }
+                    Ok(0)
+                }
+                Err(err) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": false,
+                                "input": subtitle,
+                                "output": Value::Null,
+                                "message": err.to_string(),
+                                "elapsed_ms": elapsed_ms,
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Normalize failed: {err}");
+                    }
+                    Ok(1)
+                }
+            }
+        }
+        Commands::Extract {
+            video,
+            list,
+            stream,
+            lang,
+            output,
+        } => {
+            if !video.exists() {
+                bail!("Video not found: {}", video.display());
+            }
+            let started = Instant::now();
+            let result = (|| -> Result<Value, subsync_media::MediaError> {
+                let probe = probe_subtitles(video)?;
+                if *list || (stream.is_none() && lang.is_none() && probe.streams.is_empty()) {
+                    let streams: Vec<Value> = probe
+                        .streams
+                        .iter()
+                        .map(|s| {
+                            json!({
+                                "stream_index": s.stream_index,
+                                "subtitle_order": s.subtitle_order,
+                                "codec": s.codec_name,
+                                "extension": s.extension,
+                                "language": s.language,
+                                "title": s.title,
+                                "default": s.is_default,
+                                "forced": s.is_forced,
+                                "image_based": is_image_subtitle_codec(&s.codec_name),
+                                "extractable": s.is_extractable(),
+                            })
+                        })
+                        .collect();
+                    return Ok(json!({
+                        "ok": true,
+                        "video": video,
+                        "streams": streams,
+                        "elapsed_ms": started.elapsed().as_millis(),
+                    }));
+                }
+                let chosen = select_subtitle_stream(&probe.streams, *stream, lang.as_deref())?;
+                let ext = chosen.extension.clone().unwrap_or_else(|| "srt".into());
+                let out_path = output.clone().unwrap_or_else(|| {
+                    let parent = video.parent().unwrap_or_else(|| Path::new("."));
+                    let stem = video
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("subtitle");
+                    let tag = if chosen.language.is_empty() {
+                        format!("stream{}", chosen.stream_index)
+                    } else {
+                        chosen.language.clone()
+                    };
+                    pick_unique_path(&parent.join(format!("{stem}.{tag}.{ext}")))
+                });
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let cancel = AtomicBool::new(false);
+                let _ = extract_subtitle_stream(
+                    video,
+                    chosen.stream_index,
+                    &chosen.codec_name,
+                    &out_path,
+                    &cancel,
+                )?;
+                Ok(json!({
+                    "ok": true,
+                    "video": video,
+                    "stream_index": chosen.stream_index,
+                    "codec": chosen.codec_name,
+                    "language": chosen.language,
+                    "output": out_path,
+                    "elapsed_ms": started.elapsed().as_millis(),
+                }))
+            })();
+            match result {
+                Ok(value) => {
+                    if cli.json {
+                        println!("{}", serde_json::to_string(&value)?);
+                    } else if let Some(streams) = value["streams"].as_array() {
+                        if streams.is_empty() {
+                            println!("No embedded subtitle streams found");
+                        } else {
+                            for s in streams {
+                                let lang = s["language"].as_str().unwrap_or("");
+                                let title = s["title"].as_str().unwrap_or("");
+                                let status = if s["image_based"].as_bool().unwrap_or(false) {
+                                    "image-based, needs OCR"
+                                } else if s["extractable"].as_bool().unwrap_or(false) {
+                                    "text"
+                                } else {
+                                    "not extractable"
+                                };
+                                println!(
+                                    "stream {}: {} [{lang}] {title} ({status})",
+                                    s["stream_index"], s["codec"]
+                                );
+                            }
+                        }
+                    } else {
+                        println!("Extracted -> {}", value["output"].as_str().unwrap_or(""));
+                    }
+                    Ok(0)
+                }
+                Err(err) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&json!({
+                                "ok": false,
+                                "video": video,
+                                "output": Value::Null,
+                                "message": err.to_string(),
+                                "elapsed_ms": started.elapsed().as_millis(),
+                            }))?
+                        );
+                    } else {
+                        eprintln!("Extract failed: {err}");
+                    }
+                    Ok(1)
+                }
+            }
+        }
         Commands::Pair { refs, subs } => {
             let res = pair_paths(refs, subs);
             if cli.json {
@@ -1108,6 +1605,8 @@ fn run(cli: &Cli) -> Result<i32> {
             mark_processed,
             no_mark_processed,
             continue_on_error,
+            repair,
+            strip_hi,
             save_mode,
             save_folder,
             arg,
@@ -1137,6 +1636,8 @@ fn run(cli: &Cli) -> Result<i32> {
                 *mark_processed,
                 *no_mark_processed,
                 *continue_on_error,
+                *repair,
+                *strip_hi,
                 *save_mode,
                 save_folder.clone(),
                 arg,

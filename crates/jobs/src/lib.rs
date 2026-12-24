@@ -22,7 +22,12 @@ use subsync_engines::{
 };
 use subsync_platform::user_desktop_dir;
 use subsync_subtitle::convert::convert_to_srt;
-use subsync_subtitle::encoding::{decode_bytes, encode_text};
+use subsync_subtitle::encoding::{decode_bytes, encode_text, normalize_bytes};
+use subsync_subtitle::repair::{
+    RepairOptions, RepairReport, repair_preserves_format, repair_subtitle_text,
+    repair_subtitle_to_srt,
+};
+use subsync_subtitle::retime::{retime_subtitle_text, validate_factor};
 use subsync_subtitle::shift::shift_subtitle_text;
 use subsync_synchronization::{
     ReferenceOptions, classify_reference, prepare_sync_reference, run_sync,
@@ -369,6 +374,33 @@ pub fn build_engine_custom_args(
     }
 }
 
+/// Human-readable explanation for image-based subtitle inputs.
+#[must_use]
+pub fn image_subtitle_message(path: &Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let label = match ext.as_deref() {
+        Some("sup") => "PGS bitmap subtitles",
+        Some("idx" | "sub") => "VobSub bitmap subtitles",
+        _ => "image-based subtitles",
+    };
+    format!(
+        "{} is image-based ({label}); OCR is not supported",
+        path.display()
+    )
+}
+
+/// Resolve a text subtitle format, returning a clear error for image-based files.
+pub fn text_subtitle_format(path: &Path) -> Result<subsync_core::SubtitleFormat, JobError> {
+    if subsync_core::is_image_subtitle_file(path) {
+        return Err(JobError::UnsupportedFormat(image_subtitle_message(path)));
+    }
+    subsync_core::SubtitleFormat::from_path(path)
+        .ok_or_else(|| JobError::UnsupportedFormat(path.display().to_string()))
+}
+
 /// Validate that both sync inputs exist and are readable (upstream `run_sync` gates).
 pub fn validate_sync_inputs(reference: &Path, subtitle: &Path) -> Result<(), JobError> {
     let ref_missing = !reference.exists();
@@ -390,6 +422,11 @@ pub fn validate_sync_inputs(reference: &Path, subtitle: &Path) -> Result<(), Job
         return Err(JobError::NotFound(format!(
             "Subtitle file does not exist: {}",
             subtitle.display()
+        )));
+    }
+    if subsync_core::is_image_subtitle_file(subtitle) {
+        return Err(JobError::UnsupportedFormat(image_subtitle_message(
+            subtitle,
         )));
     }
     for (role, path) in [("reference", reference), ("subtitle", subtitle)] {
@@ -721,8 +758,7 @@ pub fn shift_file(
             subtitle.display()
         )));
     }
-    let format = subsync_core::SubtitleFormat::from_path(subtitle)
-        .ok_or_else(|| JobError::UnsupportedFormat(subtitle.display().to_string()))?;
+    let format = text_subtitle_format(subtitle)?;
     let raw = std::fs::read(subtitle)?;
     let enc_override = opts
         .encoding_override
@@ -767,8 +803,7 @@ pub fn convert_file(
             subtitle.display()
         )));
     }
-    let format = subsync_core::SubtitleFormat::from_path(subtitle)
-        .ok_or_else(|| JobError::UnsupportedFormat(subtitle.display().to_string()))?;
+    let format = text_subtitle_format(subtitle)?;
     let raw = std::fs::read(subtitle)?;
     let enc_override = opts
         .encoding_override
@@ -798,6 +833,234 @@ pub fn convert_file(
         output_path: output_path.to_path_buf(),
         message: "converted to SRT".into(),
     })
+}
+
+/// Result of a repair job, including the change report.
+#[derive(Debug, Clone)]
+pub struct RepairJobResult {
+    pub input_path: PathBuf,
+    pub output_path: PathBuf,
+    pub report: RepairReport,
+    pub message: String,
+}
+
+/// Result of an encoding-normalization job.
+#[derive(Debug, Clone)]
+pub struct NormalizeJobResult {
+    pub input_path: PathBuf,
+    pub output_path: PathBuf,
+    pub source_encoding: String,
+    pub mojibake_repaired: bool,
+    pub message: String,
+}
+
+fn decode_text_job(
+    cfg: &AppConfig,
+    subtitle: &Path,
+    opts: &TextJobOptions,
+) -> Result<
+    (
+        String,
+        subsync_core::SubtitleFormat,
+        &'static encoding_rs::Encoding,
+    ),
+    JobError,
+> {
+    if !subtitle.exists() {
+        return Err(JobError::NotFound(format!(
+            "Subtitle not found: {}",
+            subtitle.display()
+        )));
+    }
+    let format = text_subtitle_format(subtitle)?;
+    let raw = std::fs::read(subtitle)?;
+    let enc_override = opts
+        .encoding_override
+        .clone()
+        .or_else(|| cfg.encoding_override.clone());
+    let lang = opts
+        .language_hint
+        .clone()
+        .or_else(|| cfg.language_hint.clone());
+    let (text, in_enc) = decode_bytes(&raw, enc_override.as_deref(), lang.as_deref())?;
+    Ok((text, format, in_enc))
+}
+
+fn write_text_job(
+    cfg: &AppConfig,
+    subtitle: &Path,
+    output_path: &Path,
+    text: &str,
+    mode: &OutputEncoding,
+    in_enc: &'static encoding_rs::Encoding,
+) -> Result<(), JobError> {
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    if output_path.exists() && cfg.backup_before_overwrite && output_path != subtitle {
+        let _ = backup_existing(output_path);
+    }
+    std::fs::write(output_path, encode_text(text, mode, in_enc))?;
+    Ok(())
+}
+
+/// Repair a subtitle file and write the result to `output_path`.
+///
+/// SRT, VTT, and SBV keep their format; other input formats are written as SRT,
+/// so the output path must end in `.srt` for them.
+pub fn repair_file(
+    cfg: &AppConfig,
+    subtitle: &Path,
+    output_path: &Path,
+    opts: &TextJobOptions,
+    repair_opts: &RepairOptions,
+) -> Result<RepairJobResult, JobError> {
+    let (text, format, in_enc) = decode_text_job(cfg, subtitle, opts)?;
+    let target = subsync_core::SubtitleFormat::from_path(output_path);
+    let (fixed, report) = if repair_preserves_format(format) && target.is_none_or(|t| t == format) {
+        repair_subtitle_text(&text, format, repair_opts)?
+    } else if target == Some(subsync_core::SubtitleFormat::Srt) || !repair_preserves_format(format)
+    {
+        if !repair_preserves_format(format) && target != Some(subsync_core::SubtitleFormat::Srt) {
+            return Err(JobError::UnsupportedFormat(format!(
+                "Repairing .{} input writes SRT output; choose a .srt output path",
+                format.extension()
+            )));
+        }
+        repair_subtitle_to_srt(&text, format, repair_opts)?
+    } else {
+        return Err(JobError::UnsupportedFormat(format!(
+            "Repair output format must match .{} input or be .srt",
+            format.extension()
+        )));
+    };
+    let mode = opts
+        .output_encoding
+        .clone()
+        .unwrap_or_else(|| cfg.output_encoding.clone());
+    write_text_job(cfg, subtitle, output_path, &fixed, &mode, in_enc)?;
+    let message = if report.changed() {
+        format!(
+            "repaired {} cue(s): overlaps {}, durations {}, CPS {}, HI tags {}, empty removed {}",
+            report.cues_out,
+            report.overlaps_fixed,
+            report.durations_extended,
+            report.cps_extended,
+            report.hi_annotations_removed,
+            report.empty_cues_removed
+        )
+    } else {
+        "no repair changes needed".to_string()
+    };
+    Ok(RepairJobResult {
+        input_path: subtitle.to_path_buf(),
+        output_path: output_path.to_path_buf(),
+        report,
+        message,
+    })
+}
+
+/// Linearly retime a subtitle file by `factor` and write it to `output_path`.
+pub fn retime_file(
+    cfg: &AppConfig,
+    subtitle: &Path,
+    factor: f64,
+    output_path: &Path,
+    opts: &TextJobOptions,
+) -> Result<TextJobResult, JobError> {
+    let factor = validate_factor(factor)?;
+    let (text, format, in_enc) = decode_text_job(cfg, subtitle, opts)?;
+    let retimed = retime_subtitle_text(&text, format, factor)?;
+    let mode = opts
+        .output_encoding
+        .clone()
+        .unwrap_or_else(|| cfg.output_encoding.clone());
+    write_text_job(cfg, subtitle, output_path, &retimed, &mode, in_enc)?;
+    Ok(TextJobResult {
+        input_path: subtitle.to_path_buf(),
+        output_path: output_path.to_path_buf(),
+        message: format!("retimed by factor {factor:.6}"),
+    })
+}
+
+/// Normalize a subtitle file to clean UTF-8, undoing common mojibake and
+/// writing a new file at `output_path`.
+pub fn normalize_encoding_file(
+    cfg: &AppConfig,
+    subtitle: &Path,
+    output_path: &Path,
+    opts: &TextJobOptions,
+    with_bom: bool,
+) -> Result<NormalizeJobResult, JobError> {
+    if !subtitle.exists() {
+        return Err(JobError::NotFound(format!(
+            "Subtitle not found: {}",
+            subtitle.display()
+        )));
+    }
+    let _ = text_subtitle_format(subtitle)?;
+    let raw = std::fs::read(subtitle)?;
+    let enc_override = opts
+        .encoding_override
+        .clone()
+        .or_else(|| cfg.encoding_override.clone());
+    let lang = opts
+        .language_hint
+        .clone()
+        .or_else(|| cfg.language_hint.clone());
+    let normalized = normalize_bytes(&raw, enc_override.as_deref(), lang.as_deref(), with_bom)?;
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    if output_path.exists() && cfg.backup_before_overwrite && output_path != subtitle {
+        let _ = backup_existing(output_path);
+    }
+    std::fs::write(output_path, &normalized.bytes)?;
+    let message = if normalized.mojibake_repaired {
+        format!(
+            "normalized {} to UTF-8 (fixed mojibake)",
+            normalized.source_encoding
+        )
+    } else {
+        format!("normalized {} to UTF-8", normalized.source_encoding)
+    };
+    Ok(NormalizeJobResult {
+        input_path: subtitle.to_path_buf(),
+        output_path: output_path.to_path_buf(),
+        source_encoding: normalized.source_encoding.to_string(),
+        mojibake_repaired: normalized.mojibake_repaired,
+        message,
+    })
+}
+
+/// Repair an already-synced subtitle file in place, preserving its detected
+/// encoding. Used by batch post-processing.
+pub fn repair_subtitle_in_place(
+    path: &Path,
+    repair_opts: &RepairOptions,
+) -> Result<RepairReport, JobError> {
+    if !path.exists() {
+        return Err(JobError::NotFound(format!(
+            "Subtitle not found: {}",
+            path.display()
+        )));
+    }
+    let format = text_subtitle_format(path)?;
+    if !repair_preserves_format(format) {
+        return Err(JobError::UnsupportedFormat(format!(
+            "In-place repair supports .srt, .vtt, and .sbv outputs (got .{})",
+            format.extension()
+        )));
+    }
+    let raw = std::fs::read(path)?;
+    let (text, enc) = decode_bytes(&raw, None, None)?;
+    let (fixed, report) = repair_subtitle_text(&text, format, repair_opts)?;
+    std::fs::write(path, encode_text(&fixed, &OutputEncoding::SameAsInput, enc))?;
+    Ok(report)
 }
 
 #[cfg(test)]

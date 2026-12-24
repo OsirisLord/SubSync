@@ -96,6 +96,81 @@ fn encode_utf16(text: &str, bom: &[u8], to_bytes: fn(u16) -> [u8; 2]) -> Vec<u8>
     out
 }
 
+/// Result of normalizing a subtitle file to clean UTF-8.
+#[derive(Debug, Clone)]
+pub struct NormalizedEncoding {
+    pub text: String,
+    pub source_encoding: &'static str,
+    pub mojibake_repaired: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// Heuristic score for text that looks like UTF-8 was decoded as a legacy
+/// single-byte encoding (for example `cafÃ©` or `â€™`).
+#[must_use]
+pub fn mojibake_score(text: &str) -> usize {
+    const MARKERS: &[&str] = &[
+        "\u{00C3}",
+        "\u{00C2}",
+        "\u{00C4}",
+        "\u{00C5}",
+        "\u{00E2}\u{20AC}",
+        "\u{00E2}\u{0080}",
+        "\u{00D0}",
+        "\u{00D1}",
+        "\u{FFFD}",
+    ];
+    MARKERS.iter().map(|m| text.matches(m).count()).sum()
+}
+
+/// Try to undo UTF-8-decoded-as-Windows-1252 mojibake.
+///
+/// Returns `Some(repaired)` only when the round trip succeeds and clearly
+/// reduces the mojibake score, so legitimate text is left untouched.
+#[must_use]
+pub fn repair_mojibake(text: &str) -> Option<String> {
+    let before = mojibake_score(text);
+    if before == 0 {
+        return None;
+    }
+    let (encoded, _, had_errors) = encoding_rs::WINDOWS_1252.encode(text);
+    if had_errors {
+        return None;
+    }
+    let repaired = std::str::from_utf8(encoded.as_ref()).ok()?;
+    if repaired == text || mojibake_score(repaired) >= before {
+        return None;
+    }
+    Some(repaired.to_string())
+}
+
+/// Decode subtitle bytes, undo common mojibake, and produce clean UTF-8.
+pub fn normalize_bytes(
+    bytes: &[u8],
+    override_encoding: Option<&str>,
+    lang_hint: Option<&str>,
+    with_bom: bool,
+) -> Result<NormalizedEncoding, SubtitleError> {
+    let (mut text, enc) = decode_bytes(bytes, override_encoding, lang_hint)?;
+    let mut repaired = false;
+    if let Some(fixed) = repair_mojibake(&text) {
+        text = fixed;
+        repaired = true;
+    }
+    let mode = if with_bom {
+        OutputEncoding::Utf8Bom
+    } else {
+        OutputEncoding::Utf8
+    };
+    let out_bytes = encode_text(&text, &mode, enc);
+    Ok(NormalizedEncoding {
+        text,
+        source_encoding: enc.name(),
+        mojibake_repaired: repaired,
+        bytes: out_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +279,32 @@ mod tests {
         assert_eq!(
             encode_text(with_bom, &OutputEncoding::Utf8, encoding_rs::UTF_8),
             b"hello"
+        );
+    }
+
+    #[test]
+    fn repairs_utf8_decoded_as_windows_1252_mojibake() {
+        let original = "Caf\u{00E9} \u{2014} na\u{00EF}ve";
+        let utf8 = original.as_bytes();
+        let (decoded, _) = decode_bytes(utf8, Some("windows-1252"), None).unwrap();
+        assert!(mojibake_score(&decoded) > 0);
+        let repaired = repair_mojibake(&decoded).unwrap();
+        assert_eq!(repaired, original);
+        assert!(repair_mojibake("plain text").is_none());
+    }
+
+    #[test]
+    fn normalizes_windows_1254_subtitle_to_clean_utf8() {
+        let raw = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nb\xfdrakay\xfdm\r\n";
+        let normalized = normalize_bytes(raw, Some("windows-1254"), None, true).unwrap();
+        assert!(normalized.text.contains("b\u{0131}rakay\u{0131}m"));
+        assert_eq!(normalized.source_encoding, "windows-1254");
+        assert!(!normalized.mojibake_repaired);
+        assert_eq!(&normalized.bytes[..3], UTF8_BOM);
+        assert!(
+            std::str::from_utf8(&normalized.bytes[3..])
+                .unwrap()
+                .contains("b\u{0131}rakay\u{0131}m")
         );
     }
 }

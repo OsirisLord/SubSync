@@ -39,6 +39,24 @@ pub fn is_subtitle_file(path: &str) -> bool {
     SubtitleFormat::from_path(Path::new(path)).is_some()
 }
 
+/// Return true when the path points at an image-based subtitle format
+/// (PGS `.sup`, `VobSub` `.idx`, or the `.sub` half of a `.idx`/`.sub` pair).
+///
+/// These store rendered bitmap frames, not text, so they need OCR and cannot be
+/// shifted, retimed, repaired, or synchronized as text.
+#[must_use]
+pub fn is_image_subtitle_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("sup" | "idx") => true,
+        Some("sub") => path.with_extension("idx").is_file(),
+        _ => false,
+    }
+}
+
 /// Strip file extension and a trailing language tag (2–4 ASCII letters after `_`, `.`, or `-`).
 /// Preserves numeric episode suffixes like `Show_01` or `Friends.101`.
 #[must_use]

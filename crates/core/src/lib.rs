@@ -11,8 +11,8 @@ pub mod types;
 
 pub use hash::{PartialFileHash, compute_partial_hash};
 pub use pairing::{
-    PairingResult, calculate_file_similarity, effective_basename, is_reference_media_file,
-    is_subtitle_file, pair_folder, pair_folders, pair_paths,
+    PairingResult, calculate_file_similarity, effective_basename, is_image_subtitle_file,
+    is_reference_media_file, is_subtitle_file, pair_folder, pair_folders, pair_paths,
 };
 pub use paths::{pick_unique_path, pick_unique_path_reserved};
 pub use types::{

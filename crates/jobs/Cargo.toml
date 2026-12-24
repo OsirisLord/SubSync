@@ -12,6 +12,7 @@ subsync-engines.workspace = true
 subsync-platform.workspace = true
 subsync-subtitle.workspace = true
 subsync-synchronization.workspace = true
+encoding_rs.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

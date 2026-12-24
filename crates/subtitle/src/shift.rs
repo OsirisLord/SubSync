@@ -296,7 +296,7 @@ fn shift_smi(text: &str, offset_ms: i64) -> String {
     .into_owned()
 }
 
-fn ttml_tick_rate(text: &str) -> f64 {
+pub(crate) fn ttml_tick_rate(text: &str) -> f64 {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re =
         RE.get_or_init(|| Regex::new(r#"tickRate\s*=\s*"([^"]+)""#).expect("valid tickRate regex"));
@@ -319,7 +319,7 @@ fn parse_f64_ms(raw: &str, scale: f64) -> Option<i64> {
     f64_ms(value * scale)
 }
 
-fn parse_ttml_value(value: &str, tick_rate: f64) -> Option<i64> {
+pub(crate) fn parse_ttml_value(value: &str, tick_rate: f64) -> Option<i64> {
     let v = value.trim();
     if let Some(rest) = v.strip_suffix("ms") {
         return parse_f64_ms(rest, 1.0);
@@ -361,7 +361,7 @@ fn format_seconds_trimmed(ms: i64) -> String {
     trimmed.to_string()
 }
 
-fn format_ttml_shifted(original: &str, shifted_ms: i64, tick_rate: f64) -> String {
+pub(crate) fn format_ttml_shifted(original: &str, shifted_ms: i64, tick_rate: f64) -> String {
     let v = original.trim();
     if let Some(rest) = v.strip_suffix("ms")
         && rest.trim().parse::<f64>().is_ok()

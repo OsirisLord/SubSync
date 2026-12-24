@@ -2,15 +2,18 @@
 // Copyright (c) 2026 SubSync Contributors
 // Provenance: ported from AutoSubSync (https://github.com/denizsafak/AutoSubSync, GPL-3.0-or-later)
 
-//! Pure-Rust subtitle encoding detection/override, millisecond shifting, and conversion to SRT.
+//! Pure-Rust subtitle encoding detection/override, millisecond shifting,
+//! format conversion, retiming, and repair.
 
 pub mod convert;
 pub mod encoding;
+pub mod repair;
+pub mod retime;
 pub mod shift;
 
 use thiserror::Error;
 
-/// Errors returned by subtitle parsing, encoding, shifting, or conversion.
+/// Errors returned by subtitle parsing, encoding, shifting, retiming, repairing, or conversion.
 #[derive(Debug, Error)]
 pub enum SubtitleError {
     #[error("I/O error: {0}")]

@@ -652,3 +652,283 @@ fn corrupt_config_fails_cleanly_with_usage_exit_code() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(!dir.path().join("a_+100ms.srt").exists());
 }
+
+#[test]
+fn repair_command_fixes_overlaps_and_reports_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let input = dir.path().join("messy.srt");
+    let original = "1\n00:00:01,000 --> 00:00:03,000\n[music] Hello\n\n2\n00:00:02,000 --> 00:00:04,000\nWorld\n";
+    std::fs::write(&input, original).unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["repair", "--json", "--strip-hi"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["report"]["changed"], true);
+    assert!(value["report"]["overlaps_fixed"].as_u64().unwrap() >= 1);
+    assert_eq!(value["report"]["hi_annotations_removed"], 1);
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+
+    let output = PathBuf::from(value["output"].as_str().unwrap());
+    let text = std::fs::read_to_string(&output).unwrap();
+    assert!(!text.contains("[music]"));
+    assert!(text.contains("1\n00:00:01,000 --> 00:00:01,920"));
+    assert!(text.contains("2\n00:00:02,000 --> 00:00:04,000"));
+}
+
+#[test]
+fn repair_command_converts_ass_to_srt() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let input = dir.path().join("styled.ass");
+    std::fs::write(
+        &input,
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n",
+    )
+    .unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["repair", "--json"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    assert!(
+        value["output"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .ends_with(".srt")
+    );
+    let text = std::fs::read_to_string(value["output"].as_str().unwrap()).unwrap();
+    assert!(text.contains("Hi"));
+}
+
+#[test]
+fn retime_command_scales_by_factor_and_fps_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let input = dir.path().join("movie.srt");
+    let original = "1\n00:00:10,000 --> 00:00:20,000\nHello\n";
+    std::fs::write(&input, original).unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["retime", "--json", "--factor", "0.5"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    let text = std::fs::read_to_string(value["output"].as_str().unwrap()).unwrap();
+    assert!(text.contains("00:00:05,000 --> 00:00:10,000"));
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["retime", "--json", "--from-fps", "23.976", "--to-fps", "25"])
+        .arg(&input)
+        .args(["-o"])
+        .arg(dir.path().join("fps.srt"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    let factor = value["factor"].as_f64().unwrap();
+    assert!((factor - 0.95904).abs() < 0.0001);
+    let text = std::fs::read_to_string(dir.path().join("fps.srt")).unwrap();
+    assert!(text.contains("00:00:09,590 --> 00:00:19,181"));
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["retime", "--json", "--factor=-1"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(stdout_json(&out)["ok"], false);
+}
+
+#[test]
+fn normalize_command_writes_clean_utf8_and_repairs_legacy_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let input = dir.path().join("legacy.srt");
+    let raw = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nb\xfdrakay\xfdm\r\n";
+    std::fs::write(&input, raw).unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["normalize", "--json", "--encoding", "windows-1254", "--bom"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["source_encoding"], "windows-1254");
+    let bytes = std::fs::read(value["output"].as_str().unwrap()).unwrap();
+    assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+    assert!(
+        std::str::from_utf8(&bytes[3..])
+            .unwrap()
+            .contains("b\u{0131}rakay\u{0131}m")
+    );
+}
+
+#[test]
+fn repair_and_sync_reject_image_based_subtitles_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let sup = dir.path().join("movie.sup");
+    std::fs::write(&sup, b"PG").unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["repair", "--json"])
+        .arg(&sup)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], false);
+    let message = value["message"].as_str().unwrap();
+    assert!(message.contains("image-based"), "{message}");
+    assert!(message.contains("OCR"), "{message}");
+
+    // A .sub paired with an .idx is VobSub (image-based), not MicroDVD text.
+    let idx = dir.path().join("movie.idx");
+    let paired_sub = dir.path().join("movie.sub");
+    std::fs::write(&idx, "# VobSub index file").unwrap();
+    std::fs::write(&paired_sub, b"\x00\x00\x01\xba").unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["retime", "--json", "--factor", "2"])
+        .arg(&paired_sub)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        stdout_json(&out)["message"]
+            .as_str()
+            .unwrap()
+            .contains("image-based")
+    );
+}
+
+#[test]
+fn batch_repair_flag_cleans_synced_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    std::fs::write(&cfg, r#"{"sync_tool":"ffsubsync"}"#).unwrap();
+    let ref_srt = dir.path().join("episode.srt");
+    let sub_srt = dir.path().join("episode.tr.srt");
+    let body = "1\n00:00:01,000 --> 00:00:03,000\n[music] Hello\n\n2\n00:00:02,000 --> 00:00:04,000\nWorld\n\n3\n00:00:06,000 --> 00:00:08,000\nBye\n";
+    std::fs::write(&ref_srt, body).unwrap();
+    std::fs::write(&sub_srt, body).unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["batch", "--pair"])
+        .arg(&ref_srt)
+        .arg(&sub_srt)
+        .args(["--repair", "--strip-hi", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["ok"], true);
+    assert_eq!(lines[0]["repair"]["changed"], true);
+    assert!(
+        lines[0]["repair"]["hi_annotations_removed"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    let output_path = lines[0]["output"].as_str().unwrap();
+    let text = std::fs::read_to_string(output_path).unwrap();
+    assert!(!text.contains("[music]"), "{text}");
+    let cues =
+        subsync_subtitle::convert::parse_cues(&text, subsync_core::SubtitleFormat::Srt).unwrap();
+    for pair in cues.windows(2) {
+        assert!(pair[0].end_ms <= pair[1].start_ms, "{cues:?}");
+    }
+}
+
+#[test]
+fn extract_lists_and_extracts_embedded_subtitle_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let srt = dir.path().join("embedded.srt");
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nHello embedded\n").unwrap();
+    let video = dir.path().join("movie.mkv");
+    let Ok(status) = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(&srt)
+        .args(["-c:s", "srt"])
+        .arg(&video)
+        .status()
+    else {
+        return;
+    };
+    if !status.success() {
+        return;
+    }
+
+    let out = cli(dir.path())
+        .args(["extract", "--json", "--list"])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    let streams = value["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["extractable"], true);
+    assert_eq!(streams[0]["image_based"], false);
+    assert_eq!(streams[0]["codec"], "subrip");
+    let stream_index = streams[0]["stream_index"].as_u64().unwrap().to_string();
+
+    let output = dir.path().join("out.srt");
+    let out = cli(dir.path())
+        .args(["extract", "--json", "--stream", &stream_index, "-o"])
+        .arg(&output)
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(PathBuf::from(value["output"].as_str().unwrap()), output);
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .contains("Hello embedded")
+    );
+}

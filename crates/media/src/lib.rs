@@ -24,6 +24,8 @@ pub enum MediaError {
     SubprocessFailed { tool: String, message: String },
     #[error("JSON parse error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// Metadata for an embedded subtitle stream inside a video container.
@@ -63,6 +65,64 @@ pub fn codec_to_extension(codec: &str) -> Option<&'static str> {
         "webvtt" => Some("vtt"),
         _ => None,
     }
+}
+
+/// Return true if a subtitle codec stores rendered bitmap images (`PGS`,
+/// `VobSub`, `DVB`, `XSUB`) and therefore needs OCR rather than text extraction.
+#[must_use]
+pub fn is_image_subtitle_codec(codec: &str) -> bool {
+    matches!(
+        codec.to_ascii_lowercase().as_str(),
+        "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub" | "dvb_teletext"
+    )
+}
+
+/// Pick which embedded subtitle stream to extract: by explicit container stream
+/// index, by language tag, or the first text-extractable stream as fallback.
+///
+/// Returns a clear error for image-based streams so callers can tell the user
+/// OCR is required instead of failing inside `ffmpeg`.
+pub fn select_subtitle_stream<'a>(
+    streams: &'a [EmbeddedSubtitleStream],
+    stream_index: Option<usize>,
+    lang: Option<&str>,
+) -> Result<&'a EmbeddedSubtitleStream, MediaError> {
+    let chosen = if let Some(idx) = stream_index {
+        streams
+            .iter()
+            .find(|s| s.stream_index == idx)
+            .ok_or_else(|| {
+                MediaError::Unsupported(format!("No subtitle stream with index {idx}"))
+            })?
+    } else if let Some(lang) = lang.map(str::trim).filter(|l| !l.is_empty()) {
+        let wanted = lang.to_ascii_lowercase();
+        streams
+            .iter()
+            .find(|s| s.language.to_ascii_lowercase() == wanted && s.is_extractable())
+            .or_else(|| {
+                streams
+                    .iter()
+                    .find(|s| s.language.to_ascii_lowercase() == wanted)
+            })
+            .ok_or_else(|| {
+                MediaError::Unsupported(format!("No subtitle stream for language '{lang}'"))
+            })?
+    } else {
+        streams
+            .iter()
+            .find(|s| s.is_extractable())
+            .or_else(|| streams.first())
+            .ok_or_else(|| {
+                MediaError::Unsupported("No subtitle streams found in this file".into())
+            })?
+    };
+    if !chosen.is_extractable() {
+        return Err(MediaError::Unsupported(format!(
+            "Subtitle stream {} is image-based ({}) and needs OCR; not supported",
+            chosen.stream_index, chosen.codec_name
+        )));
+    }
+    Ok(chosen)
 }
 
 /// Probe embedded subtitle streams and container duration using `ffprobe`.
@@ -414,6 +474,62 @@ pub fn extract_audio_pcm_16k(video_path: &Path) -> Result<Vec<i16>, MediaError> 
         .map(|&b| i16::from_le_bytes(b))
         .collect();
     Ok(samples)
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn stream(index: usize, codec: &str, ext: Option<&str>, lang: &str) -> EmbeddedSubtitleStream {
+        EmbeddedSubtitleStream {
+            stream_index: index,
+            subtitle_order: index,
+            codec_name: codec.to_string(),
+            extension: ext.map(str::to_string),
+            language: lang.to_string(),
+            title: String::new(),
+            is_default: false,
+            is_forced: false,
+        }
+    }
+
+    #[test]
+    fn selects_explicit_index_language_or_first_text_stream() {
+        let streams = vec![
+            stream(2, "hdmv_pgs_subtitle", None, "eng"),
+            stream(3, "subrip", Some("srt"), "tur"),
+            stream(4, "ass", Some("ass"), "eng"),
+        ];
+        assert_eq!(
+            select_subtitle_stream(&streams, Some(3), None)
+                .unwrap()
+                .stream_index,
+            3
+        );
+        assert_eq!(
+            select_subtitle_stream(&streams, None, Some("eng"))
+                .unwrap()
+                .stream_index,
+            4
+        );
+        assert_eq!(
+            select_subtitle_stream(&streams, None, None)
+                .unwrap()
+                .stream_index,
+            3
+        );
+    }
+
+    #[test]
+    fn reports_image_based_streams_clearly() {
+        let streams = vec![stream(2, "hdmv_pgs_subtitle", None, "eng")];
+        let err = select_subtitle_stream(&streams, Some(2), None).unwrap_err();
+        assert!(err.to_string().contains("image-based"));
+        assert!(err.to_string().contains("OCR"));
+        assert!(is_image_subtitle_codec("hdmv_pgs_subtitle"));
+        assert!(is_image_subtitle_codec("dvd_subtitle"));
+        assert!(!is_image_subtitle_codec("subrip"));
+    }
 }
 
 #[cfg(test)]

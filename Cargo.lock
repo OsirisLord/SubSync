@@ -4784,6 +4784,7 @@ dependencies = [
 name = "subsync-jobs"
 version = "0.1.2"
 dependencies = [
+ "encoding_rs",
  "subsync-config",
  "subsync-core",
  "subsync-engines",
