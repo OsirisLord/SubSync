@@ -3,6 +3,49 @@
 All notable changes to SubSync are listed here. Versions follow
 `MAJOR.MINOR.PATCH` and releases are published from matching `v`-prefixed tags.
 
+## Unreleased
+
+### New
+
+- **CLI subtitle tools & automation:** added `repair`, `retime`, `normalize`,
+  `extract`, and `watch` subcommands, plus `--repair` and `--strip-hi` on
+  `batch`. Added [`docs/automation-hooks.md`](docs/automation-hooks.md) with
+  Sonarr, Radarr, Jellyfin, and Plex post-processing examples.
+- **Image-subtitle detection:** `.sup`, `.idx`, and VobSub `.sub` paired with
+  `.idx` are now honestly reported as image-based (requiring OCR, not
+  supported) instead of failing obscurely or being misread as MicroDVD text.
+- **Desktop workflows:** added silent pre-flight scan and **Review & fix**
+  (in-place repair and encoding normalization with **Undo**), post-sync verify
+  preview (reference frame + synced line + ±0.5 s nudge), problem-triggered
+  **Fix drift** (FPS retime), embedded subtitle listing/extraction under
+  Advanced, recent files on the empty state, remembered destination folder,
+  **Open folder** after sync, Batch `--repair` / `--strip-hi` checkboxes, and
+  release notes in the **About** updater view.
+- **CI security & signing readiness:** added a non-breaking `security-audit`
+  job running `cargo-deny` (licenses against `deny.toml` and RustSec
+  advisories) and optional Authenticode signing in `ci.yml` gated on
+  `WINDOWS_SIGN_PFX_BASE64` / `WINDOWS_SIGN_PFX_PASSWORD`.
+
+### Improved
+
+- **Installer & updater handoff:** added `CloseApplicationsFilter` in
+  `subsync.iss` so Restart Manager avoids closing `subsync-updater.exe` mid-
+  install, marked `subsync-updater.exe` with `restartreplace`, added installer
+  PE version metadata and URLs, and added `[UninstallDelete]` cleanup for
+  `.subsync-update.lock`.
+- **WinGet packaging:** added `/CLOSEAPPLICATIONS`, `UpgradeBehavior`, and
+  `AppsAndFeaturesEntries` to `New-Manifest.ps1`, switched manifest writes to
+  BOM-free UTF-8, and documented exact `wingetcreate submit` / `update`
+  commands in `packaging/winget/README.md`.
+
+### Notes
+
+- The CLI-first workspace suite was verified at ~161 tests prior to final
+  desktop and `watch` additions; exact merged test counts will be refreshed in
+  `QA_REPORT.md` after integration.
+- Linux/macOS native CLI binaries remain a stretch goal, not a release promise
+  (Debian Bookworm Docker CLI images are validated in CI).
+
 ## 0.1.2 - 2026-12-23
 
 ### New

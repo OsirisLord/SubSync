@@ -22,16 +22,18 @@ $InstallerSha256 = $InstallerSha256.Trim().ToLowerInvariant()
 if ($InstallerSha256 -notmatch '^[0-9a-f]{64}$') { throw "InstallerSha256 must be a 64-character SHA-256 value" }
 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
-@"
+$versionManifest = @"
 PackageIdentifier: OsirisLord.SubSync
 PackageVersion: $Version
 DefaultLocale: en-US
 ManifestType: version
 ManifestVersion: 1.4.0
-"@ | Set-Content -LiteralPath (Join-Path $OutputDirectory "OsirisLord.SubSync.yaml") -Encoding utf8
+"@
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory "OsirisLord.SubSync.yaml"), $versionManifest + "`r`n", $utf8NoBom)
 
-@"
+$localeManifest = @"
 PackageIdentifier: OsirisLord.SubSync
 PackageVersion: $Version
 PackageLocale: en-US
@@ -51,9 +53,10 @@ Tags:
   - rust
 ManifestType: defaultLocale
 ManifestVersion: 1.4.0
-"@ | Set-Content -LiteralPath (Join-Path $OutputDirectory "OsirisLord.SubSync.locale.en-US.yaml") -Encoding utf8
+"@
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory "OsirisLord.SubSync.locale.en-US.yaml"), $localeManifest + "`r`n", $utf8NoBom)
 
-@"
+$installerManifest = @"
 PackageIdentifier: OsirisLord.SubSync
 PackageVersion: $Version
 Platform:
@@ -64,15 +67,23 @@ InstallModes:
   - silent
   - silentWithProgress
 InstallerSwitches:
-  Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-  SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
+  Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+  SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+UpgradeBehavior: install
+AppsAndFeaturesEntries:
+  - DisplayName: SubSync
+    Publisher: SubSync Contributors
+    DisplayVersion: $Version
+    ProductCode: '{7B6B0B9E-4B0E-4A67-9D0E-3D0A6D4A9C11}_is1'
+    InstallerType: inno
 Installers:
   - Architecture: x64
     InstallerUrl: $InstallerUrl
     InstallerSha256: $InstallerSha256
 ManifestType: installer
 ManifestVersion: 1.4.0
-"@ | Set-Content -LiteralPath (Join-Path $OutputDirectory "OsirisLord.SubSync.installer.yaml") -Encoding utf8
+"@
+[System.IO.File]::WriteAllText((Join-Path $OutputDirectory "OsirisLord.SubSync.installer.yaml"), $installerManifest + "`r`n", $utf8NoBom)
 
 $required = @("OsirisLord.SubSync.yaml", "OsirisLord.SubSync.locale.en-US.yaml", "OsirisLord.SubSync.installer.yaml")
 foreach ($file in $required) {

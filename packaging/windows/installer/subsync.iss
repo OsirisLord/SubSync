@@ -14,12 +14,20 @@ AppName=SubSync
 AppVersion={#MyAppVersion}
 AppVerName=SubSync {#MyAppVersion}
 AppPublisher=SubSync Contributors
+AppPublisherURL=https://github.com/OsirisLord/SubSync
+AppSupportURL=https://github.com/OsirisLord/SubSync/issues
+AppUpdatesURL=https://github.com/OsirisLord/SubSync/releases
 DefaultDirName={autopf}\SubSync
 DefaultGroupName=SubSync
 LicenseFile=..\..\..\LICENSE
 InfoBeforeFile=..\..\..\NOTICE
 SetupIconFile=..\..\..\apps\desktop\ui\assets\icons\subsync.ico
 UninstallDisplayIcon={app}\subsync-desktop.exe
+UninstallDisplayName=SubSync
+VersionInfoVersion={#MyAppVersion}
+VersionInfoCompany=SubSync Contributors
+VersionInfoDescription=SubSync Windows Installer
+VersionInfoProductName=SubSync
 OutputDir=..\..\..\dist
 OutputBaseFilename=SubSync-{#MyAppVersion}-windows-x64-setup
 Compression=lzma2
@@ -29,11 +37,15 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+; Avoid Restart Manager terminating subsync-updater.exe while it waits on the silent install.
+CloseApplicationsFilter=subsync-desktop.exe,subsync-cli.exe
+RestartApplications=yes
 
 [Files]
 Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-updater.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-updater.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "..\..\..\resources\alass-bin\alass-cli.exe"; DestDir: "{app}\resources\alass-bin"; Flags: ignoreversion
 Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -50,3 +62,6 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Run]
 Filename: "{app}\subsync-desktop.exe"; Description: "Launch SubSync"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\.subsync-update.lock"

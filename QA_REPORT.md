@@ -7,6 +7,13 @@
 **Branch:** `feat/rust-architecture-and-gui-modernization` (based on `d9929b5`)  
 **Scope:** Rust workspace, Windows `llvm-mingw` build, CLI, Slint desktop app, updater, installer script, docs, and CI workflows.
 
+> **Post-audit update note:** The baseline audit below recorded **129 tests**
+> on `v0.1.2` (2026-12-23). Subsequent CLI-first feature additions (`repair`,
+> `retime`, `normalize`, `extract`, image-subtitle detection) brought the
+> verified suite to ~161 tests prior to final desktop and `watch` additions;
+> refresh the exact total after branch integration. Optional Authenticode
+> signing and a non-breaking `cargo-deny` CI job are now wired in `ci.yml`.
+
 ## A. Executive Summary
 
 SubSync v0.1.2 passed all locally executable release gates: formatting,
@@ -63,12 +70,18 @@ local tests:
 | Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit `0` |
 | Tests | `cargo test --workspace --locked` | Exit `0`; 129 passed, 0 failed, 0 ignored |
 | Release build | `cargo build --release --locked -p subsync-cli -p subsync-desktop -p subsync-updater` | Exit `0` |
-| Verbose toolchain audit | `cargo build --release --verbose --locked ...`; forbidden regex `(?i)(^|[\\/ ])(gcc\|g\+\+\|cl\|link)(\.exe)?([ \"\\/]\|$)` | Exit `0`; **0 forbidden matches**; clang/LLD resolved from `llvm-mingw-20261215` |
+| Verbose toolchain audit | `cargo build --release --verbose --locked ...` (forbidden regex below) | Exit `0`; **0 forbidden matches**; clang/LLD resolved from `llvm-mingw-20261215` |
 | Whitespace check | `git diff --check` | Clean (only Git LF→CRLF notices) |
 | Updater live check | `subsync-updater.exe check --current-version 0.1.2` | Exit `0`; `update_available=false current=0.1.2` |
 | Updater version | `subsync-updater.exe --version` | `0.1.2`, exit `0` |
 | CLI version/engines | `subsync-cli.exe --version`, `subsync-cli.exe engines --json` | `subsync-cli 0.1.2`; exit `0`; JSON reports `alass` and `ffsubsync` available |
 | Desktop startup smoke | Launched release exe, waited 5 s, terminated | Process stayed alive; no early exit. Screenshot inspected (dark Sync page, visible output summary, button hierarchy) |
+
+Forbidden compiler/linker regex checked against `build-verbose.log`:
+
+```regex
+(?i)(^|[\\/ ])(gcc|g\+\+|cl|link)(\.exe)?([ \"\\/]|$)
+```
 
 Incremental gate timings on this machine: Clippy 6.7 s, tests 11.8 s, release
 build 103.9 s. A fresh release build with verbose output earlier in the audit
@@ -199,8 +212,8 @@ No memory high-water mark was captured.
 | ID | Severity | Finding | Status / Recommendation |
 | --- | --- | --- | --- |
 | S-01 | **High** | None identified within audited local scope. | — |
-| S-02 | **Medium** | Windows executables and installer are unsigned. SmartScreen warns users; checksums are published on the same GitHub release origin, so a compromised release account could replace both installer and checksum. | Open by design; documented in README/SECURITY.md. Add Authenticode signing and/or detached signatures verified against an embedded key. |
-| S-03 | **Medium** | No dependency advisory or license-policy gate runs in CI. `SECURITY.md` previously claimed `cargo-deny` ran in CI; wording was corrected. `deny.toml` exists but is not enforced. | Open. Add `cargo-deny` / `cargo-audit` (or `cargo audit` equivalent) to CI with least-privilege permissions and scheduled runs. |
+| S-02 | **Medium (release-blocking for layman UX)** | Windows executables and installer are unsigned. SmartScreen warns nontechnical users; checksums are published on the same GitHub release origin, so a compromised release account could replace both installer and checksum. | Open; release-blocking for layman UX. Mitigation path wired: (1) optional Authenticode signing in `ci.yml` via `WINDOWS_SIGN_PFX_BASE64` + `WINDOWS_SIGN_PFX_PASSWORD` (signs `subsync-*.exe` and `setup.exe` with RFC 3161 timestamping before checksums/WinGet), (2) submit `OsirisLord.SubSync` to `microsoft/winget-pkgs`, (3) keep SHA-256 verification documented. See `SECURITY.md` and `BUILDING.md`. |
+| S-03 | **Medium** | Previously no dependency advisory or license-policy gate ran in CI. | Mitigated: non-breaking `security-audit` job added to `ci.yml` running `cargo-deny` `0.22.3` (`check licenses` against `deny.toml` and `check advisories`). Review advisories before promoting to required. |
 | S-04 | **Medium** (fixed) | Parser arithmetic used unchecked multiplications/additions or unchecked casts/conversions on crafted subtitle timestamps, allowing panic/DoS on untrusted subtitle files. | Fixed with checked/saturating arithmetic and stricter parsing; covered by unit and property tests and malformed-file QA cases. |
 | S-05 | **Low** (fixed) | Updater accepted broader release metadata/URLs/checksum formats than intended (e.g., prerelease/non-semver tags, non-official hosts/schemes, ambiguous checksum files, unsafe asset names). | Fixed with allow-listed official HTTPS GitHub asset URLs, strict stable `vMAJOR.MINOR.PATCH` validation, exact filename checksum parsing, duplicate/conflicting entry rejection, bounded downloads, and 8 updater tests. |
 | S-06 | **Low** (fixed) | Updater lock used `create_new` without stale recovery; a crash could leave `.subsync-update.lock` forever and block all future updates (availability issue). | Fixed: locks older than 24 hours are recovered; a test backdates a stale lock and verifies reacquisition. Residual risk: up to 24 h wait after a crash. |
@@ -284,8 +297,8 @@ No memory high-water mark was captured.
 | Desktop GUI interaction | ⚠️ Partial | Visual startup smoke only; no automated interaction |
 | Inno Setup compile and install/upgrade/uninstall | ⚠️ Pending CI/runtime test | No local ISCC; CI packaging on tag + manual VM test needed |
 | Docker images and noVNC | ⚠️ Pending CI | Docker unavailable locally; `docker.yml` will validate after push |
-| Dependency advisory / license enforcement | ⚠️ Gap | No `cargo-audit`/`cargo-deny` locally; CI does not run it; docs corrected |
-| Code signing | ⚠️ Gap | Unsigned binaries; SmartScreen warning documented |
+| Dependency advisory / license enforcement | ⚠️ Non-breaking CI | `security-audit` job added to `ci.yml` (`cargo-deny` 0.22.3, `continue-on-error: true`) |
+| Code signing (S-02) | ⚠️ Release-blocking for layman UX | Optional Authenticode signing wired in `ci.yml`; awaiting signing certificate secrets |
 | WinGet discoverability | ⚠️ Limitation | Manifests generated as release assets; not submitted to winget-pkgs |
 | Documentation and attribution | ✅ Verified | README, CHANGELOG, SECURITY, SPDX headers, NOTICE/THIRD_PARTY_LICENSES preserved |
 | Git safety | ✅ Verified | Remote is `OsirisLord/SubSync`; work confined to active repo on feature branch; no force-push |

@@ -113,31 +113,90 @@ jobs:
       - name: Package Windows artifacts
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag.Substring(1)
           $manifest = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
           if ($version -ne $manifest.Matches[0].Groups[1].Value) { throw "Tag $tag does not match Cargo.toml version" }
-          if (Test-Path dist) { Remove-Item -LiteralPath dist -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
-          New-Item -ItemType Directory -Force -Path dist/portable/resources/alass-bin | Out-Null
-          Copy-Item target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe, target/x86_64-pc-windows-gnullvm/release/subsync-desktop.exe, target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe -Destination dist/portable
-          Copy-Item resources/alass-bin/alass-cli.exe -Destination dist/portable/resources/alass-bin
-          Copy-Item LICENSE, NOTICE, THIRD_PARTY_LICENSES -Destination dist/portable
-          $portable = "dist/SubSync-$tag-windows-x64-portable.zip"
-          Compress-Archive -Path dist/portable/* -DestinationPath $portable -Force
-          choco install innosetup -y --no-progress
-          $iscc = @(
-            "C:\Program Files\Inno Setup 7\ISCC.exe",
-            "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
-            "C:\Program Files\Inno Setup 6\ISCC.exe",
-            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $iscc) { throw "ISCC.exe was not installed" }
-          & $iscc "/DMyAppVersion=$version" "packaging\windows\installer\subsync.iss"
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-          $installer = Join-Path dist "SubSync-$version-windows-x64-setup.exe"
-          if (-not (Test-Path -LiteralPath $installer)) { throw "Installer was not generated: $installer" }
+
+          $hasSignCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_BASE64)
+          $hasSignPass = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_PASSWORD)
+          $signingEnabled = $hasSignCert -and $hasSignPass
+          if ($hasSignCert -xor $hasSignPass) {
+            Write-Warning "Only one of WINDOWS_SIGN_PFX_BASE64 / WINDOWS_SIGN_PFX_PASSWORD is set; skipping Authenticode signing."
+          }
+
+          $pfxPath = $null
+          $signtool = $null
+          function Invoke-SubSyncSign {
+            param([Parameter(Mandatory = $true)] [string[]] $Files)
+            if (-not $signingEnabled) { return }
+            foreach ($target in $Files) {
+              if (-not (Test-Path -LiteralPath $target)) { throw "Cannot sign missing file: $target" }
+              Write-Host "Signing $target"
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_SIGN_PFX_PASSWORD /fd sha256 /tr "http://timestamp.digicert.com" /td sha256 $target
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $target with exit code $LASTEXITCODE" }
+              & $signtool verify /pa $target
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $target with exit code $LASTEXITCODE" }
+            }
+          }
+
+          try {
+            if ($signingEnabled) {
+              $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+              if (-not $signtool) { throw "signtool.exe (x64) was not found in Windows Kits" }
+              $pfxPath = Join-Path $env:RUNNER_TEMP "subsync-codesign.pfx"
+              [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64.Trim()))
+              Write-Host "Authenticode signing enabled using $signtool"
+            } else {
+              Write-Host "Authenticode signing secrets not configured; packaging unsigned binaries."
+            }
+
+            if (Test-Path dist) { Remove-Item -LiteralPath dist -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
+            New-Item -ItemType Directory -Force -Path dist/portable/resources/alass-bin | Out-Null
+
+            # Sign executables before copying into the portable ZIP and embedding in Inno Setup.
+            $releaseExes = @(
+              "target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe",
+              "target/x86_64-pc-windows-gnullvm/release/subsync-desktop.exe",
+              "target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe"
+            )
+            Invoke-SubSyncSign -Files $releaseExes
+
+            Copy-Item $releaseExes -Destination dist/portable
+            Copy-Item resources/alass-bin/alass-cli.exe -Destination dist/portable/resources/alass-bin
+            Copy-Item LICENSE, NOTICE, THIRD_PARTY_LICENSES -Destination dist/portable
+            $portable = "dist/SubSync-$tag-windows-x64-portable.zip"
+            Compress-Archive -Path dist/portable/* -DestinationPath $portable -Force
+
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files\Inno Setup 7\ISCC.exe",
+              "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe",
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $iscc) { throw "ISCC.exe was not installed" }
+            & $iscc "/DMyAppVersion=$version" "packaging\windows\installer\subsync.iss"
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+            $installer = Join-Path dist "SubSync-$version-windows-x64-setup.exe"
+            if (-not (Test-Path -LiteralPath $installer)) { throw "Installer was not generated: $installer" }
+
+            # Sign the installer before generating checksums and WinGet manifests.
+            Invoke-SubSyncSign -Files @($installer)
+          } finally {
+            if ($pfxPath -and (Test-Path -LiteralPath $pfxPath)) {
+              Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+
           foreach ($file in Get-ChildItem dist -File | Where-Object { $_.Extension -in '.zip', '.exe' }) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
             "$hash  $($file.Name)" | Set-Content -LiteralPath "$($file.FullName).sha256" -Encoding ascii
@@ -157,6 +216,28 @@ jobs:
           name: windows-release
           path: dist
           if-no-files-found: error
+
+  security-audit:
+    name: Dependency security and license audit
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.3
+
+      - name: Check licenses against deny.toml
+        run: cargo deny check licenses
+
+      - name: Check RustSec advisories
+        run: cargo deny check advisories
 
   publish:
     name: Publish GitHub Release

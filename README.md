@@ -35,16 +35,31 @@ CLI.
   reporting, plus optional bundled `alass` integration.
 - Convert SRT, VTT, ASS/SSA, MicroDVD, TTML/DFXP, SBV, STL, SMI, and related
   subtitle formats to SRT.
+- Repair common subtitle issues (overlaps, short durations, fast reading speed,
+  optional hearing-impaired tag stripping), linearly retime for FPS drift, and
+  normalize encodings to clean UTF-8.
+- List and extract embedded text subtitle streams via `ffprobe`/`ffmpeg`.
+  Image-based subtitles (`.sup`, `.idx`, and VobSub `.sub` paired with `.idx`)
+  are honestly rejected because OCR is not supported.
 - Shift subtitle timing with human-friendly seconds, quick nudge controls, and
   configurable output naming.
-- Pair and process folders recursively, skip previously processed references,
-  and emit newline-delimited JSON for automation.
-- Polished Slint desktop UI with Sync, Shift, Convert, and Batch workflows,
-  visible output previews, progress, cancellation, logs, settings,
-  dark/light themes, and update tools.
-- Windows installer, portable ZIP, SHA-256 files, WinGet manifests, and a
-  standalone updater that fails closed on invalid release metadata or
-  checksums.
+- Pair and process folders recursively (or watch a folder for new files with
+  `subsync-cli watch`), skip previously processed references, and emit
+  newline-delimited JSON for automation.
+- Slint desktop UI with Sync, Shift, Convert, and Batch workflows, silent
+  pre-flight scan and **Review & fix** with undo, post-sync verify preview
+  (reference frame + synced line + ±0.5 s nudge), problem-triggered **Fix
+  drift** (FPS retime), encoding normalization, embedded subtitle extraction,
+  recent files, remembered destination folder, **Open folder**, progress,
+  cancellation, logs, settings, dark/light themes, and in-app updater release
+  notes.
+- Windows installer, portable ZIP, SHA-256 files, WinGet manifests, optional
+  CI Authenticode signing, and a standalone updater that fails closed on
+  invalid release metadata or checksums.
+
+> **Localization:** The desktop UI currently renders in English only. The
+> legacy `language` config key is retained for compatibility with older
+> configs, and `language_hint` still guides encoding detection.
 
 ## Requirements
 
@@ -67,8 +82,9 @@ so the optional external engine does not need a separate installation.
 
 | Environment | Status |
 | --- | --- |
-| Windows 10/11 x64 | Primary packaged release target |
+| Windows 10/11 x64 | Primary packaged release target (desktop GUI, CLI, updater, installer, portable ZIP) |
 | Debian Bookworm Docker images | Desktop noVNC and headless CLI images, validated in CI |
+| Linux / macOS native CLI binaries | Stretch goal only — not packaged or promised by this release |
 | Other native desktop platforms | Not packaged or promised by this release |
 
 ## Install on Windows
@@ -88,7 +104,12 @@ run it.
 - It registers a stable application ID so upgrades replace the existing
   version in place without duplicate entries or shortcuts.
 - The current release binaries are not Authenticode-signed. Windows SmartScreen
-  may show a warning for an unsigned download.
+  may show an "Unknown publisher" warning for unsigned downloads — this is a
+  known release-blocking UX gap for nontechnical users (tracked as **S-02** in
+  [`QA_REPORT.md`](QA_REPORT.md)). Optional Authenticode signing is already
+  wired in CI via repository secrets; see [`SECURITY.md`](SECURITY.md) and
+  [`BUILDING.md`](BUILDING.md) for the exact setup once a certificate is
+  obtained, and verify `.sha256` checksums in the meantime.
 
 ### WinGet
 
@@ -128,10 +149,10 @@ compatibility.
 
 ## Updating and the auto-updater
 
-The desktop app displays the current version in **About**. Updates can be
-checked manually from **About → Check for updates**, and an automatic startup
-check can be enabled or disabled with **Check for stable updates at startup**
-in Settings (enabled by default).
+The desktop app displays the current version and release notes in **About**.
+Updates can be checked manually from **About → Check for updates**, and an
+automatic startup check can be enabled or disabled with **Check for stable
+updates at startup** in Settings (enabled by default).
 
 Update installation is always explicit: choose **Install update** in **About**.
 SubSync then starts the adjacent `subsync-updater.exe`, exits so locked binaries
@@ -180,17 +201,25 @@ removed by deleting the extracted folder.
 ## Use the desktop app
 
 1. **Sync:** choose a reference (video, audio, or subtitle) and the subtitle to
-   synchronize, review the output/engine summary, then click **Sync**.
+   synchronize (or pick from recent files on the empty state). SubSync runs a
+   silent pre-flight scan and surfaces **Review & fix** (in-place repair and
+   encoding normalization with **Undo**). After syncing, inspect the verify
+   preview (reference frame + synced line overlay + ±0.5 s nudge), use **Fix
+   drift** (FPS retime) if timing drifts linearly, or click **Open folder**.
+   Image-based subtitles (`.sup`, `.idx`, and VobSub `.sub` paired with `.idx`)
+   are reported honestly as needing OCR and are not supported.
 2. **Shift:** choose a subtitle, enter an offset in seconds (for example
    `-1.5` or `0.25`), use the nudge buttons for ±0.5 s adjustments, and review
    the shifted output preview before starting.
-3. **Convert:** choose a non-SRT subtitle to create an SRT copy without changing
-   the source.
+3. **Convert:** choose a non-SRT text subtitle to create an SRT copy without
+   changing the source.
 4. **Batch:** load one mixed folder or a matching video/subtitle pair of
-   folders, review the detected pairs, then start the batch.
-5. **Settings:** use the main page for common options and **Show advanced
-   options** for engine arguments, embedded-subtitle behavior, and save-location
-   controls.
+   folders, review the detected pairs, optionally enable post-sync repair and
+   hearing-impaired tag stripping (`--repair` / `--strip-hi`), then start the
+   batch.
+5. **Settings:** use the main page for common options (including remembered
+   destination folder) and **Show advanced options** for engine arguments,
+   embedded subtitle listing and extraction, and save-location controls.
 
 The footer status area reports the next action, progress, cancellation state,
 output path, errors, and needs-review results. The session log can be shown,
@@ -205,13 +234,22 @@ subsync-cli sync video.mkv subs.srt --embedded-subtitles
 subsync-cli sync video.mkv subs.srt --engine alass
 subsync-cli shift subs.srt 1500 -o shifted.srt
 subsync-cli convert subs.vtt -o subs.srt
-subsync-cli batch --folder .\episodes --recursive --continue-on-error --json
+subsync-cli repair subs.srt --strip-hi -o repaired.srt
+subsync-cli retime subs.srt --from-fps 23.976 --to-fps 25 -o retimed.srt
+subsync-cli normalize subs.srt -o utf8.srt
+subsync-cli extract video.mkv --list --json
+subsync-cli extract video.mkv --lang en -o extracted.srt
+subsync-cli batch --folder .\episodes --recursive --repair --strip-hi --continue-on-error --json
+subsync-cli watch .\episodes --recursive --interval-secs 5 --repair --json
 subsync-cli pair --refs video.mkv --subs video.srt --json
 subsync-cli engines --json
 subsync-cli config path
 subsync-cli config list
 subsync-cli version
 ```
+
+For Sonarr, Radarr, Jellyfin, and Plex post-processing scripts and folder-watch
+recipes, see [`docs/automation-hooks.md`](docs/automation-hooks.md).
 
 Use `subsync-cli <command> --help` for the complete option set. Global options
 include `--json`, `--config-file`, `--quiet`, `--verbose`, and `--no-color`.
@@ -236,10 +274,10 @@ error by read commands; `config set` recovers by rewriting a valid file.
 | --- | --- |
 | Engine | `sync_tool`, engine-specific arguments, embedded reference preference |
 | Output | `automatic_save_location`, destination folder, `custom_suffix`, tool prefix |
-| Encoding | UTF-8/BOM policy, input encoding override, language hint |
+| Encoding | UTF-8/BOM policy, input encoding override, language hint (legacy UI `language` key retained; desktop UI is currently English) |
 | Manual shift | Save location, destination folder, `add_ms_prefix_to_filename` |
 | Batch | Skip previously processed references, recursive pairing, processed history |
-| Desktop | Theme, always-on-top, update-at-startup, remembered settings |
+| Desktop | Theme, always-on-top, update-at-startup, recent files, remembered output folder |
 
 Configuration writes are atomic. Batch history is stored as an NDJSON index next
 to the active configuration directory.
@@ -344,9 +382,13 @@ Two GitHub Actions workflows validate the project:
     (`--version`), then generates the third-party license bundle.
   - Packaging, artifact upload, and release publication run **only** for
     `v*` tags. Packaged steps verify that the tag matches the workspace version
-    in `Cargo.toml`, build the portable ZIP and Inno Setup installer, create
-    `.sha256` files, and generate and (when available) validate the WinGet
-    manifests.
+    in `Cargo.toml`, optionally Authenticode-sign `subsync-*.exe` and the Inno
+    Setup installer when signing secrets are configured, build the portable ZIP
+    and Inno Setup installer, create `.sha256` files, and generate and (when
+    available) validate the WinGet manifests.
+  - A separate non-breaking `security-audit` job runs `cargo-deny` to check
+    licenses against `deny.toml` and RustSec advisories with `contents: read`
+    permissions.
   - The `publish` job runs only for tags, only after the Windows job succeeds,
     and is the only job with `contents: write` permission. It publishes the
     installer, portable ZIP, checksums, and WinGet YAML files with generated
@@ -431,8 +473,12 @@ the workspace version in `Cargo.toml`; packaging also requires the pinned
 llvm-mingw build, Inno Setup, and the bundled `alass` resource.
 
 **Why does Windows SmartScreen warn about the installer?** Current release
-binaries are not Authenticode-signed. Verify the downloaded asset against the
-published `.sha256` file until signing is configured.
+binaries are not Authenticode-signed (**S-02**, release-blocking for layman
+UX). Verify the downloaded asset against the published `.sha256` file until
+signing secrets (`WINDOWS_SIGN_PFX_BASE64` / `WINDOWS_SIGN_PFX_PASSWORD`) are
+configured in CI (see [`SECURITY.md`](SECURITY.md) and
+[`BUILDING.md`](BUILDING.md)). WinGet submission to `microsoft/winget-pkgs` is
+also recommended alongside signing.
 
 ## Contributing
 

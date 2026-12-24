@@ -85,8 +85,45 @@ The installer is written to `dist\SubSync-0.1.2-windows-x64-setup.exe`.
 
 The Windows workflow fails if the verbose Cargo build log shows GCC or MSVC
 compiler/linker invocation. It also verifies the pinned llvm-mingw archive
-before use. No secret is required for normal CI; GitHub's `GITHUB_TOKEN` is
-used only by the tag-only publish job with `contents: write` permission.
+before use. A separate non-breaking `security-audit` job runs `cargo-deny`
+(`0.22.3`) against `deny.toml` and RustSec advisories. No secret is required
+for normal unsigned CI; GitHub's `GITHUB_TOKEN` is used only by the tag-only
+publish job with `contents: write` permission.
+
+### Optional Windows Authenticode signing
+
+To eliminate SmartScreen warnings (**S-02**) on tagged releases with zero code
+changes, add both repository secrets under **Settings → Secrets and variables
+→ Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `WINDOWS_SIGN_PFX_BASE64` | Base64-encoded `.pfx` code-signing certificate |
+| `WINDOWS_SIGN_PFX_PASSWORD` | Password for the `.pfx` certificate |
+
+To encode a local `.pfx` file in PowerShell without printing it to the screen:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("codesign.pfx")) | Set-Clipboard
+```
+
+When both secrets are set, `ci.yml` signs `subsync-cli.exe`,
+`subsync-desktop.exe`, `subsync-updater.exe` (before packing the portable ZIP
+and Inno Setup installer), and `SubSync-<version>-windows-x64-setup.exe` with
+SHA-256 and RFC 3161 timestamping (`http://timestamp.digicert.com`), verifies
+each file with `signtool verify /pa`, scrubs the temporary `.pfx` from
+`RUNNER_TEMP`, and only then generates `.sha256` checksums and WinGet
+manifests. For **Azure Trusted Signing** (no `.pfx`), replace
+`Invoke-SubSyncSign` with `azure/artifact-signing-action`.
+
+See [`packaging/winget/README.md`](packaging/winget/README.md) for submitting
+generated manifests to `microsoft/winget-pkgs`.
+
+### Platform scope
+
+Windows 10/11 x64 is the packaged release target. Debian Bookworm Docker
+images (headless CLI and desktop noVNC) are validated in CI. Native Linux and
+macOS CLI binaries are a stretch goal, not a release promise.
 
 ## Docker verification
 
