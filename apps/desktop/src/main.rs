@@ -16,6 +16,7 @@ mod settings;
 mod updates;
 
 use settings::SettingsForm;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -25,13 +26,16 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use subsync_config::{AppConfig, DedupStore};
 use subsync_core::{
-    EngineId, PartialFileHash, ProgressEvent, SaveMode, SyncStatus, compute_partial_hash,
-    is_subtitle_file, pair_folder, pair_folders,
+    EngineId, PartialFileHash, ProgressEvent, SaveMode, SubtitleFormat, SyncStatus,
+    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders,
 };
 use subsync_jobs::{
     JobError, SyncJobOptions, TextJobOptions, convert_file, execute_sync, manual_shift_output_path,
     shift_file,
 };
+use subsync_subtitle::convert::parse_cues;
+use subsync_subtitle::encoding::decode_bytes;
+use subsync_subtitle::shift::format_hms_ms;
 use ui::{BatchRow, FlowState, MainWindow, StatusKind};
 
 /// Output filename suffix used by the safe one-click default.
@@ -47,6 +51,18 @@ const REFERENCE_FILTERS: &[&str] = &[
 ];
 const SUBTITLE_FILTERS: &[&str] = &[
     "srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx",
+];
+const PRIMARY_FILTERS: &[&str] = &[
+    "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "ogv",
+    "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "srt", "ass", "vtt", "sub", "ssa",
+    "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx",
+];
+/// Sidecar subtitle files auto-detected for a video with the same base name.
+const SIDECAR_SUBTITLE_EXTS: [&str; 3] = ["srt", "ass", "vtt"];
+/// Media files auto-detected when a subtitle is dropped on its own.
+const SIDECAR_MEDIA_EXTS: [&str; 21] = [
+    "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "ogv",
+    "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma",
 ];
 
 /// UI-thread state shared by the Slint callbacks.
@@ -97,7 +113,7 @@ fn read_form(win: &MainWindow) -> SettingsForm {
         check_updates_startup: win.get_check_updates_startup(),
         sync_extracted_tracks_against_audio: win.get_sync_extracted_against_audio(),
         always_on_top: win.get_pin_on_top(),
-        dark_theme: win.get_dark_theme(),
+        theme_mode: win.get_theme_mode().to_string(),
         overwrite_input: win.get_overwrite_input(),
         remember_changes: win.get_remember_changes(),
     }
@@ -127,7 +143,7 @@ fn load_form(win: &MainWindow, cfg: &AppConfig) {
     win.set_check_updates_startup(form.check_updates_startup);
     win.set_sync_extracted_against_audio(form.sync_extracted_tracks_against_audio);
     win.set_pin_on_top(form.always_on_top);
-    win.set_dark_theme(form.dark_theme);
+    win.set_theme_mode(form.theme_mode.into());
     win.set_overwrite_input(form.overwrite_input);
     win.set_remember_changes(form.remember_changes);
 }
@@ -346,6 +362,143 @@ fn engine_override_from_label(label: &str) -> Option<EngineId> {
     }
 }
 
+fn is_subtitle_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            SUBTITLE_FILTERS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+fn same_file_stem(left: &Path, right: &Path) -> bool {
+    let left = left.file_stem().and_then(|s| s.to_str());
+    let right = right.file_stem().and_then(|s| s.to_str());
+    matches!((left, right), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+}
+
+/// Find a sibling file with the same base name and one of `extensions`.
+/// Extension priority follows the order of `extensions`.
+fn find_same_stem_with_exts(path: &Path, extensions: &[&str]) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_str()?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    for ext in extensions {
+        let candidate = parent.join(format!("{stem}.{ext}"));
+        if candidate.is_file() && candidate != path {
+            return Some(candidate);
+        }
+    }
+
+    // Case-insensitive fallback for case-sensitive filesystems.
+    let mut matches: Vec<PathBuf> = Vec::new();
+    let entries = std::fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if !candidate.is_file() || candidate == path {
+            continue;
+        }
+        let Some(candidate_stem) = candidate.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(candidate_ext) = candidate.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if candidate_stem.eq_ignore_ascii_case(stem)
+            && extensions
+                .iter()
+                .any(|ext| candidate_ext.eq_ignore_ascii_case(ext))
+        {
+            matches.push(candidate);
+        }
+    }
+    for ext in extensions {
+        if let Some(found) = matches.iter().find(|candidate| {
+            candidate
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|candidate_ext| candidate_ext.eq_ignore_ascii_case(ext))
+        }) {
+            return Some(found.clone());
+        }
+    }
+    matches.into_iter().next()
+}
+
+fn clear_preview(win: &MainWindow) {
+    win.set_preview_available(false);
+    win.set_preview_timing("".into());
+    win.set_preview_text("".into());
+    win.set_last_output("".into());
+}
+
+fn refresh_file_names(win: &MainWindow) {
+    win.set_reference_name(display_name(win.get_reference_path().as_ref()));
+    win.set_subtitle_name(display_name(win.get_subtitle_path().as_ref()));
+}
+
+/// Assign a reference file chosen from the main drop zone / primary picker.
+/// A new media file invalidates a previously selected subtitle with another
+/// base name, then looks for a same-base `.srt`, `.ass`, or `.vtt` sidecar.
+fn assign_primary_reference(win: &MainWindow, path: &Path) {
+    let path_string = path.display().to_string();
+    win.set_reference_path(path_string.clone().into());
+    win.set_reference_name(display_name(&path_string));
+    let current_subtitle = PathBuf::from(win.get_subtitle_path().trim());
+    let subtitle_matches =
+        !current_subtitle.as_os_str().is_empty() && same_file_stem(&current_subtitle, path);
+    if !is_subtitle_extension(path) && !subtitle_matches {
+        win.set_subtitle_path("".into());
+        win.set_subtitle_name("".into());
+        win.set_subtitle_found_auto(false);
+        if let Some(sidecar) = find_same_stem_with_exts(path, &SIDECAR_SUBTITLE_EXTS) {
+            let sidecar_string = sidecar.display().to_string();
+            win.set_subtitle_path(sidecar_string.clone().into());
+            win.set_subtitle_name(display_name(&sidecar_string));
+            win.set_subtitle_found_auto(true);
+        }
+    }
+    clear_preview(win);
+}
+
+/// Assign a reference picked manually from Advanced options. Keeps any target
+/// subtitle already selected (the reference itself may be a synced subtitle).
+fn assign_manual_reference(win: &MainWindow, path: &Path) {
+    let path_string = path.display().to_string();
+    win.set_reference_path(path_string.clone().into());
+    win.set_reference_name(display_name(&path_string));
+    if win.get_subtitle_path().trim().is_empty() && !is_subtitle_extension(path) {
+        if let Some(sidecar) = find_same_stem_with_exts(path, &SIDECAR_SUBTITLE_EXTS) {
+            let sidecar_string = sidecar.display().to_string();
+            win.set_subtitle_path(sidecar_string.clone().into());
+            win.set_subtitle_name(display_name(&sidecar_string));
+            win.set_subtitle_found_auto(true);
+        }
+    }
+    clear_preview(win);
+}
+
+/// Assign the subtitle to fix. When no reference is selected yet, pair the
+/// subtitle with a same-base video/audio file next to it if one exists.
+fn assign_subtitle(win: &MainWindow, path: &Path, auto_found: bool) {
+    let path_string = path.display().to_string();
+    win.set_subtitle_path(path_string.clone().into());
+    win.set_subtitle_name(display_name(&path_string));
+    win.set_subtitle_found_auto(auto_found);
+    if win.get_reference_path().trim().is_empty()
+        && let Some(media) = find_same_stem_with_exts(path, &SIDECAR_MEDIA_EXTS)
+    {
+        let media_string = media.display().to_string();
+        win.set_reference_path(media_string.clone().into());
+        win.set_reference_name(display_name(&media_string));
+    }
+    clear_preview(win);
+}
+
 fn outcome_kind(status: SyncStatus) -> StatusKind {
     match status {
         SyncStatus::Success => StatusKind::Ok,
@@ -457,6 +610,38 @@ fn mark_reference(
     }
 }
 
+/// Read the first cue of a saved subtitle for the done-state preview.
+fn load_subtitle_preview(path: &Path) -> Option<(String, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    let (text, _encoding) = decode_bytes(&bytes, None, None).ok()?;
+    let format = SubtitleFormat::from_path(path)?;
+    let mut cues = parse_cues(&text, format).ok()?;
+    if cues.is_empty() {
+        return None;
+    }
+    let first = cues.remove(0);
+    let body = first
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if body.is_empty() {
+        return None;
+    }
+    let mut preview = body;
+    if preview.chars().count() > 220 {
+        preview = preview.chars().take(219).collect::<String>() + "…";
+    }
+    let timing = format!(
+        "{} → {}",
+        format_hms_ms(first.start_ms, ','),
+        format_hms_ms(first.end_ms, ',')
+    );
+    Some((timing, preview))
+}
+
 #[cfg(windows)]
 fn open_url(url: &str) {
     let _ = subsync_platform::silent_command("cmd")
@@ -467,6 +652,90 @@ fn open_url(url: &str) {
 #[cfg(not(windows))]
 fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+#[cfg(windows)]
+fn open_file_in_folder(path: &Path) {
+    if path.is_file() {
+        let _ = subsync_platform::silent_command("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    } else if let Some(parent) = path.parent() {
+        let _ = subsync_platform::silent_command("explorer")
+            .arg(parent)
+            .spawn();
+    }
+}
+
+#[cfg(not(windows))]
+fn open_file_in_folder(path: &Path) {
+    let target = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+}
+
+/// Handle a file dropped onto the window, classifying it as the subtitle to
+/// fix or as the reference (video, audio, or already-synced subtitle).
+fn handle_dropped_file(win: &MainWindow, state: &UiState, path: &Path) {
+    if win.get_is_running() {
+        return;
+    }
+    if is_subtitle_extension(path) {
+        assign_subtitle(win, path, false);
+    } else {
+        assign_primary_reference(win, path);
+    }
+    refresh_file_names(win);
+    refresh_sync_flow(win);
+    remember_last_dir(state, path);
+    let ready =
+        !win.get_reference_path().trim().is_empty() && !win.get_subtitle_path().trim().is_empty();
+    if ready {
+        set_status(win, StatusKind::Info, "Files ready. Choose Fix subtitles.");
+    } else if win.get_reference_path().trim().is_empty() {
+        set_status(
+            win,
+            StatusKind::Info,
+            "Subtitle selected. Add the matching video to continue.",
+        );
+    } else {
+        set_status(
+            win,
+            StatusKind::Info,
+            "Reference selected. Add the subtitle to fix.",
+        );
+    }
+}
+
+/// Register OS drag-and-drop through the winit window event loop.
+fn register_file_drop(ui: &MainWindow, state: &Rc<UiState>) {
+    let weak = ui.as_weak();
+    let state = Rc::clone(state);
+    ui.window().on_winit_window_event(move |_window, event| {
+        match event {
+            winit::event::WindowEvent::HoveredFile(_) => {
+                if let Some(win) = weak.upgrade() {
+                    win.set_drag_hover(true);
+                }
+            }
+            winit::event::WindowEvent::HoveredFileCancelled => {
+                if let Some(win) = weak.upgrade() {
+                    win.set_drag_hover(false);
+                }
+            }
+            winit::event::WindowEvent::DroppedFile(path) => {
+                if let Some(win) = weak.upgrade() {
+                    win.set_drag_hover(false);
+                    handle_dropped_file(&win, &state, path);
+                }
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
 }
 
 /// Debug-only preview hook used by the screenshot/QA harness. It is compiled
@@ -484,6 +753,20 @@ fn apply_qa_preview(win: &MainWindow) {
     if std::env::var("SUBSYNC_QA_ABOUT").is_ok_and(|value| value == "1") {
         win.set_show_about(true);
     }
+    if std::env::var("SUBSYNC_QA_LOG").is_ok_and(|value| value == "1") {
+        win.set_show_about(false);
+        win.set_show_log(true);
+        win.set_log_text(
+            "Started: Movie.srt\nReference: Movie.mkv\nMatching subtitle timing...\nDone: Synced with ffsubsync"
+                .into(),
+        );
+    }
+    if std::env::var("SUBSYNC_QA_ADVANCED").is_ok_and(|value| value == "1") {
+        win.set_show_sync_advanced(true);
+    }
+    if let Ok(theme) = std::env::var("SUBSYNC_QA_THEME") {
+        win.set_theme_mode(theme.into());
+    }
     let Ok(state) = std::env::var("SUBSYNC_QA_STATE") else {
         return;
     };
@@ -492,29 +775,55 @@ fn apply_qa_preview(win: &MainWindow) {
     let reference = dir.join("Movie.mkv");
     let subtitle = dir.join("Movie.srt");
     let synced = dir.join("Movie.synced.srt");
-    win.set_reference_path(reference.display().to_string().into());
-    win.set_subtitle_path(subtitle.display().to_string().into());
+    let set_files = |win: &MainWindow, reference_path: &Path, subtitle_path: &Path, auto: bool| {
+        win.set_reference_path(reference_path.display().to_string().into());
+        win.set_reference_name(display_name(&reference_path.display().to_string()));
+        win.set_subtitle_path(subtitle_path.display().to_string().into());
+        win.set_subtitle_name(display_name(&subtitle_path.display().to_string()));
+        win.set_subtitle_found_auto(auto);
+    };
     match state.as_str() {
         "empty" => {
             win.set_reference_path("".into());
+            win.set_reference_name("".into());
             win.set_subtitle_path("".into());
+            win.set_subtitle_name("".into());
             win.set_flow_state(FlowState::Empty);
         }
+        "subtitle_only" => {
+            win.set_reference_path("".into());
+            win.set_reference_name("".into());
+            win.set_subtitle_path(subtitle.display().to_string().into());
+            win.set_subtitle_name(display_name(&subtitle.display().to_string()));
+            win.set_subtitle_found_auto(false);
+            win.set_flow_state(FlowState::Empty);
+        }
+        "sidecar" => {
+            set_files(win, &reference, &subtitle, true);
+            win.set_flow_state(FlowState::FilesReady);
+        }
         "files_ready" => {
+            set_files(win, &reference, &subtitle, false);
             win.set_flow_state(FlowState::FilesReady);
         }
         "syncing" => {
+            set_files(win, &reference, &subtitle, false);
             win.set_is_running(true);
             win.set_flow_state(FlowState::Syncing);
             win.set_progress(0.45);
             win.set_status_text("Matching subtitle timing...".into());
         }
         "done" => {
+            set_files(win, &reference, &subtitle, true);
             win.set_progress(1.0);
             win.set_last_output(synced.display().to_string().into());
+            win.set_preview_available(true);
+            win.set_preview_timing("00:00:02,500 → 00:00:05,120".into());
+            win.set_preview_text("This is the first synced line.".into());
             win.set_flow_state(FlowState::Done);
         }
         "error" => {
+            set_files(win, &reference, &subtitle, true);
             win.set_error_message(
                 "Could not find the video file. Choose the video again, then try once more.".into(),
             );
@@ -526,10 +835,15 @@ fn apply_qa_preview(win: &MainWindow) {
 
 fn main() -> Result<(), slint::PlatformError> {
     let config_path = AppConfig::config_path().ok();
-    let initial_config = config_path
+    let config_exists = config_path.as_deref().is_some_and(Path::exists);
+    let mut initial_config = config_path
         .as_deref()
         .and_then(|path| AppConfig::load_from(path).ok())
         .unwrap_or_default();
+    if !config_exists {
+        // Fresh installs present the recommended automatic engine choice.
+        initial_config.sync_tool = "auto".into();
+    }
 
     let ui = MainWindow::new()?;
     ui.set_version_text(VERSION.into());
@@ -544,6 +858,7 @@ fn main() -> Result<(), slint::PlatformError> {
         config_path,
     });
     refresh_preview(&ui, &state);
+    register_file_drop(&ui, &state);
     #[cfg(debug_assertions)]
     apply_qa_preview(&ui);
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -551,44 +866,78 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // ---- File / folder pickers ----
     {
+        // Primary drop-zone click: accepts a video/audio reference or a
+        // subtitle dropped/picked on its own.
         let weak = ui.as_weak();
         let state = Rc::clone(&state);
-        ui.on_pick_reference(move || {
+        ui.on_pick_primary_file(move || {
             let Some(win) = weak.upgrade() else { return };
-            let mut dialog =
-                rfd::FileDialog::new().add_filter("Media or subtitle", REFERENCE_FILTERS);
+            if win.get_is_running() {
+                return;
+            }
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("Video or subtitle", PRIMARY_FILTERS)
+                .add_filter("Video and audio", REFERENCE_FILTERS)
+                .add_filter("Subtitles", SUBTITLE_FILTERS);
             if let Some(dir) = dialog_start_dir(&state) {
                 dialog = dialog.set_directory(dir);
             }
             if let Some(path) = dialog.pick_file() {
-                win.set_reference_path(path.display().to_string().into());
-                remember_last_dir(&state, &path);
+                handle_dropped_file(&win, &state, &path);
+            }
+        });
+    }
+    {
+        // Manual reference picker inside Advanced options. Also accepts an
+        // already-synced subtitle as the reference.
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_pick_reference(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("Media or subtitle", REFERENCE_FILTERS)
+                .add_filter("Subtitles", SUBTITLE_FILTERS);
+            if let Some(dir) = dialog_start_dir(&state) {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_file() {
+                assign_manual_reference(&win, &path);
+                refresh_file_names(&win);
                 refresh_sync_flow(&win);
+                remember_last_dir(&state, &path);
                 set_status(
                     &win,
                     StatusKind::Info,
-                    "Video selected. Now choose the subtitle to fix.",
+                    "Reference selected. Choose Fix subtitles when ready.",
                 );
             }
         });
     }
     {
+        // Sidecar chip "Change" and Advanced subtitle picker.
         let weak = ui.as_weak();
         let state = Rc::clone(&state);
         ui.on_pick_subtitle(move || {
             let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
             let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", SUBTITLE_FILTERS);
             if let Some(dir) = dialog_start_dir(&state) {
                 dialog = dialog.set_directory(dir);
             }
             if let Some(path) = dialog.pick_file() {
-                win.set_subtitle_path(path.display().to_string().into());
-                remember_last_dir(&state, &path);
+                assign_subtitle(&win, &path, false);
+                refresh_file_names(&win);
                 refresh_sync_flow(&win);
+                remember_last_dir(&state, &path);
                 set_status(
                     &win,
                     StatusKind::Info,
-                    "Subtitle selected. Fix subtitles is ready when you are.",
+                    "Subtitle selected. Choose Fix subtitles when ready.",
                 );
             }
         });
@@ -764,13 +1113,34 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
-        ui.on_toggle_theme(move || {
-            if let Some(win) = weak.upgrade() {
-                let dark = !win.get_dark_theme();
-                win.set_dark_theme(dark);
-                apply_ui_settings(&win, &state, false);
+        ui.on_open_output_folder(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let output = win.get_last_output().trim().to_string();
+            if output.is_empty() {
+                return;
             }
+            open_file_in_folder(Path::new(&output));
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_reset_sync(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            win.set_reference_path("".into());
+            win.set_reference_name("".into());
+            win.set_subtitle_path("".into());
+            win.set_subtitle_name("".into());
+            win.set_subtitle_found_auto(false);
+            win.set_drag_hover(false);
+            win.set_error_message("".into());
+            win.set_status_text("".into());
+            win.set_status_kind(StatusKind::Info);
+            win.set_progress(0.0);
+            clear_preview(&win);
+            win.set_flow_state(FlowState::Empty);
         });
     }
     ui.on_open_releases(move || {
@@ -882,6 +1252,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_flow_state(FlowState::Syncing);
             win.set_error_message("".into());
             win.set_progress(0.05);
+            clear_preview(&win);
             set_status(&win, StatusKind::Info, "Preparing synchronization...");
             push_log(&win, &format!("Reference: {}", reference.display()));
             push_log(&win, &format!("Subtitle: {}", subtitle.display()));
@@ -920,6 +1291,19 @@ fn main() -> Result<(), slint::PlatformError> {
                                 win.set_last_output(
                                     job.output_path.display().to_string().into(),
                                 );
+                                if let Some((timing, preview)) =
+                                    load_subtitle_preview(&job.output_path)
+                                {
+                                    win.set_preview_available(true);
+                                    win.set_preview_timing(timing.into());
+                                    win.set_preview_text(preview.into());
+                                } else {
+                                    clear_preview(win);
+                                    win.set_last_output(
+                                        job.output_path.display().to_string().into(),
+                                    );
+                                    win.set_preview_available(false);
+                                }
                                 win.set_error_message("".into());
                                 win.set_flow_state(FlowState::Done);
                             } else {

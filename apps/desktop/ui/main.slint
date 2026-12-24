@@ -74,6 +74,7 @@ component AppButton inherits Rectangle {
     in property <image> icon;
     callback clicked();
 
+    horizontal-stretch: 0;
     height: root.compact ? 32px : 42px;
     min-width: root.compact ? 64px : 88px;
     border-radius: 8px;
@@ -212,10 +213,10 @@ component PathPicker inherits Rectangle {
     in property <bool> enabled: true;
     callback browse();
 
-    height: 50px;
+    height: 56px;
     border-radius: Theme.radius-md;
     border-width: 1px;
-    border-color: root.enabled ? Theme.border : Theme.border;
+    border-color: Theme.border;
     background: Theme.surface;
 
     VerticalBox {
@@ -247,7 +248,7 @@ component PathPicker inherits Rectangle {
                 horizontal-stretch: 1;
             }
             AppButton {
-                label: root.text == "" ? "Choose" : "Change";
+                label: root.text == "" ? "Browse" : "Change";
                 compact: true;
                 enabled: root.enabled;
                 clicked => { root.browse(); }
@@ -256,7 +257,49 @@ component PathPicker inherits Rectangle {
     }
 }
 
+component FileChip inherits Rectangle {
+    in property <string> prefix;
+    in property <string> name;
+    in property <string> suffix;
+    in property <bool> enabled: true;
+    callback change();
+
+    height: 44px;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface;
+
+    HorizontalBox {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 8px;
+        Image {
+            source: @image-url("assets/icons/subtitle.svg");
+            width: 16px;
+            height: 16px;
+            colorize: Theme.accent;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.prefix + root.name + root.suffix;
+            font-size: 0.84rem;
+            color: Theme.text;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        AppButton {
+            label: "Change";
+            compact: true;
+            enabled: root.enabled;
+            clicked => { root.change(); }
+        }
+    }
+}
+
 component Card inherits Rectangle {
+    vertical-stretch: 0;
     background: Theme.surface;
     border-radius: Theme.radius-lg;
     border-width: 1px;
@@ -265,16 +308,18 @@ component Card inherits Rectangle {
 }
 
 component FormLabel inherits Text {
+    height: 36px;
     font-size: 0.82rem;
     color: Theme.muted;
     vertical-alignment: center;
 }
 
-component SectionHeader inherits Text {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: Theme.faint;
-    letter-spacing: 0.6px;
+component GroupLabel inherits Text {
+    height: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: Theme.text;
+    vertical-alignment: center;
 }
 
 component ProgressBar inherits Rectangle {
@@ -504,11 +549,12 @@ export component MainWindow inherits Window {
     in-out property <int> active-tab: 0;
     in-out property <bool> show-settings: false;
     in-out property <bool> show-advanced: false;
+    in-out property <bool> show-sync-advanced: false;
     in-out property <bool> show-about: false;
     in-out property <bool> show-log: false;
     in-out property <string> update-status: "";
     in-out property <bool> pin-on-top: false;
-    in-out property <bool> dark-theme: true;
+    in-out property <string> theme-mode: "Follows system";
     in-out property <bool> check-updates-startup: true;
     in-out property <bool> sync-extracted-against-audio: true;
 
@@ -522,11 +568,20 @@ export component MainWindow inherits Window {
     in-out property <string> log-text: "";
     in-out property <string> last-output: "";
 
-    // Sync tab
+    // Sync flow
     in-out property <string> reference-path: "";
+    in-out property <string> reference-name: "";
     in-out property <string> subtitle-path: "";
+    in-out property <string> subtitle-name: "";
+    in-out property <bool> subtitle-found-auto: false;
+    in-out property <bool> drag-hover: false;
     in-out property <string> sync-output-hint: "";
     in-out property <bool> overwrite-input: false;
+
+    // Done-state preview of the first synced line
+    in-out property <bool> preview-available: false;
+    in-out property <string> preview-timing: "";
+    in-out property <string> preview-text: "";
 
     // Shift tab
     in-out property <string> shift-subtitle-path: "";
@@ -548,7 +603,7 @@ export component MainWindow inherits Window {
     in-out property <[BatchRow]> batch-rows;
 
     // Settings
-    in-out property <string> engine-override: "Auto";
+    in-out property <string> engine-override: "Automatic (best match)";
     in-out property <string> output-encoding: "UTF-8 with BOM";
     in-out property <string> encoding-override: "";
     in-out property <string> language-hint: "";
@@ -569,7 +624,8 @@ export component MainWindow inherits Window {
     in-out property <bool> add-ms-prefix: true;
     in-out property <bool> remember-changes: true;
 
-    property <[string]> engine-model: ["Auto", "alass", "ffsubsync"];
+    property <[string]> engine-model: ["Automatic (best match)", "alass", "ffsubsync"];
+    property <[string]> theme-model: ["Follows system", "Light", "Dark"];
     property <[string]> output-encoding-model: ["UTF-8 with BOM", "UTF-8", "Same as input", "Disabled"];
     property <[string]> save-mode-model: [
         "Next to input subtitle",
@@ -586,6 +642,12 @@ export component MainWindow inherits Window {
         "Destination folder",
     ];
 
+    property <bool> effective-dark:
+        root.theme-mode == "Dark" ? true
+        : root.theme-mode == "Light" ? false
+        : (Palette.color-scheme == ColorScheme.dark);
+
+    callback pick-primary-file();
     callback pick-reference();
     callback pick-subtitle();
     callback pick-shift-subtitle();
@@ -598,30 +660,31 @@ export component MainWindow inherits Window {
     callback pick-manual-destination-folder();
     callback start-sync();
     callback start-shift();
-    callback nudge-shift(float);
-    callback refresh-preview();
     callback start-convert();
     callback batch-load();
     callback batch-start();
     callback cancel-job();
     callback clear-processed();
     callback clear-log();
-    callback toggle-theme();
     callback settings-changed();
     callback open-releases();
     callback check-updates();
     callback install-update();
+    callback open-output-folder();
+    callback reset-sync();
+    callback nudge-shift(float);
+    callback refresh-preview();
     callback minimize-window();
     callback toggle-maximize-window();
     callback close-window();
 
     init => {
-        Theme.dark = root.dark-theme;
-        Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light;
+        Theme.dark = root.effective-dark;
+        Palette.color-scheme = root.effective-dark ? ColorScheme.dark : ColorScheme.light;
     }
-    changed dark-theme => {
-        Theme.dark = root.dark-theme;
-        Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light;
+    changed effective-dark => {
+        Theme.dark = root.effective-dark;
+        Palette.color-scheme = root.effective-dark ? ColorScheme.dark : ColorScheme.light;
     }
     changed active-tab => {
         if !root.is-running {
@@ -645,7 +708,7 @@ export component MainWindow inherits Window {
         : root.active-tab == 2 ? "Convert to SRT"
         : "Batch processing";
     property <string> active-subtitle:
-        root.active-tab == 0 ? "Match subtitle timing to a video, audio track, or reference subtitle."
+        root.active-tab == 0 ? "Fix subtitle timing against your video, or drop a subtitle to get started."
         : root.active-tab == 1 ? "Move every cue forward or backward by a fixed offset."
         : root.active-tab == 2 ? "Turn VTT, ASS, MicroDVD, TTML, and other formats into SRT."
         : "Pair media and subtitles across folders, then sync them in one pass.";
@@ -672,7 +735,10 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height - 40px;
         capture-key-pressed(event) => {
-            if event.text == Key.Escape && root.show-about {
+            if event.text == Key.Escape && root.show-log {
+                root.show-log = false;
+                accept
+            } else if event.text == Key.Escape && root.show-about {
                 root.show-about = false;
                 accept
             } else if event.text == Key.Escape && root.show-settings {
@@ -684,9 +750,9 @@ export component MainWindow inherits Window {
         }
 
         HorizontalBox {
-            // ---- Sidebar ----
+            // ---- Slim sidebar rail ----
             sidebar := Rectangle {
-                width: 220px;
+                width: 184px;
                 background: Theme.sidebar;
 
                 Rectangle {
@@ -698,27 +764,24 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalBox {
-                    padding: 16px;
+                    padding: 14px;
                     spacing: 6px;
 
                     HorizontalBox {
                         spacing: 10px;
-                        VerticalBox {
-                            alignment: LayoutAlignment.center;
-                            Rectangle {
-                                width: 40px;
-                                height: 40px;
-                                border-radius: 11px;
-                                background: Theme.dark ? #162234 : #EEF1F5;
-                                border-width: 1px;
-                                border-color: Theme.dark ? #2C3D55 : Theme.border;
-                                HorizontalBox {
-                                    alignment: LayoutAlignment.center;
-                                    Image {
-                                        source: @image-url("assets/logo/subsync-mark-256.png");
-                                        width: 32px;
-                                        height: 32px;
-                                    }
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 9px;
+                            background: Theme.dark ? #162234 : #EEF1F5;
+                            border-width: 1px;
+                            border-color: Theme.dark ? #2C3D55 : Theme.border;
+                            HorizontalBox {
+                                alignment: LayoutAlignment.center;
+                                Image {
+                                    source: @image-url("assets/logo/subsync-mark-256.png");
+                                    width: 26px;
+                                    height: 26px;
                                 }
                             }
                         }
@@ -727,7 +790,7 @@ export component MainWindow inherits Window {
                             alignment: LayoutAlignment.center;
                             Text {
                                 text: "SubSync";
-                                font-size: 1.06rem;
+                                font-size: 1rem;
                                 font-weight: 700;
                                 color: Theme.text;
                             }
@@ -739,12 +802,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Rectangle { height: 12px; background: transparent; }
-                    SectionHeader {
-                        text: "WORKSPACE";
-                        height: 24px;
-                        vertical-alignment: center;
-                    }
+                    Rectangle { height: 10px; background: transparent; }
                     NavItem {
                         label: "Sync";
                         icon: @image-url("assets/icons/sync.svg");
@@ -752,51 +810,20 @@ export component MainWindow inherits Window {
                         enabled: !root.is-running;
                         clicked => { root.active-tab = 0; }
                     }
-                    NavItem {
-                        label: "Shift";
-                        icon: @image-url("assets/icons/shift.svg");
-                        selected: root.active-tab == 1;
-                        enabled: !root.is-running;
-                        clicked => { root.active-tab = 1; }
-                    }
-                    NavItem {
-                        label: "Convert";
-                        icon: @image-url("assets/icons/convert.svg");
-                        selected: root.active-tab == 2;
-                        enabled: !root.is-running;
-                        clicked => { root.active-tab = 2; }
-                    }
-                    NavItem {
-                        label: "Batch";
-                        icon: @image-url("assets/icons/batch.svg");
-                        selected: root.active-tab == 3;
-                        enabled: !root.is-running;
-                        clicked => { root.active-tab = 3; }
-                    }
 
                     Rectangle { vertical-stretch: 1; background: transparent; }
 
-                    SectionHeader {
-                        text: "PREFERENCES";
-                        height: 24px;
-                        vertical-alignment: center;
-                    }
                     NavItem {
                         label: "Settings";
                         icon: @image-url("assets/icons/settings.svg");
                         selected: root.show-settings;
-                        clicked => { root.show-settings = true; }
-                    }
-                    NavItem {
-                        label: root.dark-theme ? "Light appearance" : "Dark appearance";
-                        icon: @image-url("assets/icons/theme.svg");
-                        clicked => { root.toggle-theme(); }
+                        clicked => { root.show-settings = true; root.show-about = false; root.show-log = false; }
                     }
                     NavItem {
                         label: "About";
                         icon: @image-url("assets/icons/info.svg");
-                        selected: root.show-about;
-                        clicked => { root.show-about = true; }
+                        selected: root.show-about || root.show-log;
+                        clicked => { root.show-about = true; root.show-settings = false; root.show-log = false; }
                     }
 
                     Rectangle { height: 1px; background: Theme.border; }
@@ -813,18 +840,17 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 background: Theme.bg;
 
-                VerticalBox {
-                    padding-left: 32px;
-                    padding-right: 32px;
-                    padding-top: 24px;
-                    padding-bottom: 18px;
-                    spacing: 16px;
+                content := Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 18px;
+                    width: min(parent.width - 48px, 720px);
+                    height: parent.height - 36px;
 
-                    HorizontalBox {
+                    VerticalBox {
                         spacing: 12px;
+
                         VerticalBox {
                             spacing: 3px;
-                            horizontal-stretch: 1;
                             Text {
                                 text: root.active-title;
                                 font-size: 1.45rem;
@@ -837,410 +863,694 @@ export component MainWindow inherits Window {
                                 color: Theme.muted;
                             }
                         }
-                    }
 
-                    // ---- Sync tab ----
-                    if root.active-tab == 0 : ScrollView {
-                        vertical-stretch: 1;
-                        VerticalBox {
-                            width: 100%;
-                            spacing: 16px;
-                            Card {
-                                VerticalBox {
-                                    padding: 18px;
-                                    spacing: 12px;
-                                    PathPicker {
-                                        label: "Your video";
-                                        text: root.reference-path;
-                                        placeholder: "Video, audio file, or reference subtitle";
-                                        icon: @image-url("assets/icons/film.svg");
-                                        enabled: !root.is-running;
-                                        browse => { root.pick-reference(); }
-                                    }
-                                    PathPicker {
-                                        label: "The subtitle to fix";
-                                        text: root.subtitle-path;
-                                        placeholder: "SRT, ASS, VTT, or another subtitle file";
-                                        icon: @image-url("assets/icons/subtitle.svg");
-                                        enabled: !root.is-running;
-                                        browse => { root.pick-subtitle(); }
-                                    }
-                                }
-                            }
-
+                        // ---- Sync tab ----
+                        if root.active-tab == 0 : ScrollView {
+                            vertical-stretch: 1;
                             VerticalBox {
-                                spacing: 8px;
-                                AppButton {
-                                    label: root.flow-state == FlowState.syncing ? "Fixing subtitles..." : "Fix subtitles";
-                                    primary: true;
-                                    enabled: root.flow-state == FlowState.files_ready
-                                        || root.flow-state == FlowState.error;
-                                    height: 44px;
-                                    width: 200px;
-                                    clicked => { root.start-sync(); }
-                                }
-                                if root.flow-state == FlowState.empty : Text {
-                                    text: "Add a video and a subtitle to enable syncing.";
-                                    font-size: 0.8rem;
-                                    color: Theme.muted;
-                                }
-                                if root.flow-state == FlowState.files_ready : Text {
-                                    text: "Saved as a new file — your original stays untouched";
-                                    font-size: 0.8rem;
-                                    color: Theme.muted;
-                                }
-                            }
+                                width: 100%;
+                                padding-right: 4px;
+                                spacing: 12px;
 
-                            if root.flow-state == FlowState.syncing : Card {
-                                height: 136px;
-                                VerticalBox {
-                                    padding: 16px;
-                                    spacing: 10px;
-                                    Text {
-                                        text: root.status-text == "" ? "Fixing subtitles..." : root.status-text;
-                                        font-size: 0.86rem;
-                                        color: Theme.text;
-                                        wrap: word-wrap;
+                                // Primary drop zone
+                                if root.flow-state != FlowState.done : Rectangle {
+                                    height: root.reference-path == "" ? 148px : 84px;
+                                    border-radius: Theme.radius-lg;
+                                    border-width: root.drag-hover ? 2px : 1px;
+                                    border-color: root.drag-hover
+                                        ? Theme.accent
+                                        : (root.reference-path == "" ? Theme.border-strong : Theme.border);
+                                    background: root.drag-hover ? Theme.accent-soft : Theme.surface;
+
+                                    drop-touch := TouchArea {
+                                        enabled: !root.is-running;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.pick-primary-file(); }
                                     }
-                                    ProgressBar {
-                                        value: root.progress;
-                                    }
-                                    HorizontalBox {
-                                        spacing: 10px;
+
+                                    if root.reference-path == "" : VerticalBox {
+                                        alignment: LayoutAlignment.center;
+                                        padding: 16px;
+                                        spacing: 8px;
+                                        HorizontalBox {
+                                            alignment: LayoutAlignment.center;
+                                            Image {
+                                                source: @image-url("assets/icons/film.svg");
+                                                width: 28px;
+                                                height: 28px;
+                                                colorize: Theme.accent;
+                                            }
+                                        }
                                         Text {
-                                            text: Math.round(root.progress * 100) + "%";
-                                            font-size: 0.78rem;
+                                            text: "Drop your video here — or click to browse";
+                                            font-size: 1.02rem;
+                                            font-weight: 600;
+                                            color: Theme.text;
+                                            horizontal-alignment: center;
+                                        }
+                                        Text {
+                                            text: "You can drop a video and its subtitle together, or a subtitle on its own.";
+                                            font-size: 0.8rem;
                                             color: Theme.muted;
-                                            vertical-alignment: center;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    if root.reference-path != "" : HorizontalBox {
+                                        padding-left: 16px;
+                                        padding-right: 12px;
+                                        spacing: 12px;
+                                        Image {
+                                            source: @image-url("assets/icons/film.svg");
+                                            width: 22px;
+                                            height: 22px;
+                                            colorize: Theme.accent;
+                                        }
+                                        VerticalBox {
                                             horizontal-stretch: 1;
+                                            alignment: LayoutAlignment.center;
+                                            spacing: 1px;
+                                            Text {
+                                                text: root.reference-name;
+                                                font-size: 0.92rem;
+                                                font-weight: 600;
+                                                color: Theme.text;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: "Reference";
+                                                font-size: 0.74rem;
+                                                color: Theme.muted;
+                                            }
                                         }
                                         AppButton {
-                                            label: "Cancel";
+                                            label: "Change";
                                             compact: true;
-                                            enabled: root.flow-state == FlowState.syncing;
-                                            clicked => { root.cancel-job(); }
+                                            enabled: !root.is-running;
+                                            clicked => { root.pick-primary-file(); }
                                         }
                                     }
                                 }
-                            }
 
-                            if root.flow-state == FlowState.done : Card {
-                                height: 140px;
-                                VerticalBox {
-                                    padding: 16px;
+                                if root.subtitle-name != "" && root.flow-state != FlowState.done : FileChip {
+                                    prefix: root.subtitle-found-auto ? "Found: " : "Subtitle: ";
+                                    name: root.subtitle-name;
+                                    suffix: root.subtitle-found-auto ? " — not the right file?" : "";
+                                    enabled: !root.is-running;
+                                    change => { root.pick-subtitle(); }
+                                }
+
+                                if root.reference-path != "" && root.subtitle-name == "" && root.flow-state != FlowState.done : Text {
+                                    text: "Drop the subtitle you want to fix here, or pick one in Advanced options.";
+                                    font-size: 0.78rem;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+
+                                if root.flow-state != FlowState.done : VerticalBox {
                                     spacing: 8px;
-                                    Text {
-                                        text: "Subtitles are synced";
-                                        font-size: 0.95rem;
-                                        font-weight: 600;
-                                        color: Theme.text;
+                                    AppButton {
+                                        label: root.flow-state == FlowState.syncing ? "Fixing subtitles..." : "Fix subtitles";
+                                        primary: true;
+                                        enabled: root.flow-state == FlowState.files_ready
+                                            || root.flow-state == FlowState.error;
+                                        height: 46px;
+                                        width: 100%;
+                                        clicked => { root.start-sync(); }
                                     }
-                                    if root.last-output != "" : Text {
-                                        text: "Saved to " + root.last-output;
+                                    if root.flow-state == FlowState.empty : Text {
+                                        text: root.reference-path == "" && root.subtitle-path == ""
+                                            ? "Add a video and a subtitle to enable syncing."
+                                            : "Add both a video and the subtitle to fix to enable syncing.";
                                         font-size: 0.8rem;
                                         color: Theme.muted;
-                                        wrap: word-wrap;
                                     }
-                                    Text {
-                                        text: "Saved as a new file — your original stays untouched";
+                                    if root.flow-state == FlowState.files_ready : Text {
+                                        text: root.overwrite-input
+                                            ? "The original subtitle will be overwritten"
+                                            : "Saved as a new file — your original stays untouched";
                                         font-size: 0.8rem;
                                         color: Theme.muted;
-                                        wrap: word-wrap;
                                     }
                                 }
-                            }
 
-                            if root.flow-state == FlowState.error : Card {
-                                height: 112px;
-                                VerticalBox {
-                                    padding: 16px;
-                                    spacing: 10px;
-                                    Text {
-                                        text: root.error-message == ""
-                                            ? "Could not fix this subtitle."
-                                            : root.error-message;
-                                        font-size: 0.86rem;
-                                        color: Theme.danger;
-                                        wrap: word-wrap;
-                                    }
-                                    Text {
-                                        text: "Your original files were not changed.";
-                                        font-size: 0.8rem;
-                                        color: Theme.muted;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-
-                        }
-                    }
-
-                    // ---- Shift tab ----
-                    if root.active-tab == 1 : ScrollView {
-                        vertical-stretch: 1;
-                        VerticalBox {
-                            width: 100%;
-                            spacing: 12px;
-                            Card {
-                                VerticalBox {
-                                    padding: 14px;
-                                    spacing: 10px;
-                                    PathPicker {
-                                        label: "Subtitle to shift";
-                                        text: root.shift-subtitle-path;
-                                        placeholder: "SRT, ASS, VTT, SUB, or other subtitle";
-                                        icon: @image-url("assets/icons/subtitle.svg");
-                                        enabled: !root.is-running;
-                                        browse => { root.pick-shift-subtitle(); }
-                                    }
+                                if root.flow-state == FlowState.syncing : Card {
+                                    height: 136px;
                                     VerticalBox {
-                                        spacing: 6px;
+                                        padding: 16px;
+                                        spacing: 10px;
                                         Text {
-                                            text: "Shift by (seconds)";
-                                            font-size: 0.68rem;
-                                            font-weight: 600;
+                                            text: root.status-text == "" ? "Fixing subtitles..." : root.status-text;
+                                            font-size: 0.86rem;
+                                            color: Theme.text;
+                                            wrap: word-wrap;
+                                        }
+                                        ProgressBar {
+                                            value: root.progress;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 10px;
+                                            Text {
+                                                text: Math.round(root.progress * 100) + "%";
+                                                font-size: 0.78rem;
+                                                color: Theme.muted;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                            AppButton {
+                                                label: "Cancel";
+                                                compact: true;
+                                                enabled: root.flow-state == FlowState.syncing;
+                                                clicked => { root.cancel-job(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.flow-state == FlowState.done : Card {
+                                    VerticalBox {
+                                        padding: 16px;
+                                        spacing: 10px;
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            Image {
+                                                source: @image-url("assets/icons/check.svg");
+                                                width: 18px;
+                                                height: 18px;
+                                                colorize: Theme.success;
+                                            }
+                                            Text {
+                                                text: "Subtitles are synced";
+                                                font-size: 0.98rem;
+                                                font-weight: 600;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                        if root.last-output != "" : Text {
+                                            text: "Saved to " + root.last-output;
+                                            font-size: 0.8rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: root.overwrite-input
+                                                ? "The original subtitle was replaced."
+                                                : "Saved as a new file — your original stays untouched";
+                                            font-size: 0.8rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                        }
+                                        Rectangle {
+                                            border-radius: Theme.radius-md;
+                                            background: Theme.surface-2;
+                                            VerticalBox {
+                                                padding: 12px;
+                                                spacing: 4px;
+                                                Text {
+                                                    text: "Preview";
+                                                    font-size: 0.72rem;
+                                                    font-weight: 600;
+                                                    color: Theme.muted;
+                                                }
+                                                if root.preview-available : VerticalBox {
+                                                    spacing: 4px;
+                                                    Text {
+                                                        text: root.preview-timing;
+                                                        font-size: 0.76rem;
+                                                        color: Theme.faint;
+                                                    }
+                                                    Text {
+                                                        text: root.preview-text;
+                                                        font-size: 0.9rem;
+                                                        color: Theme.text;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                                if !root.preview-available : Text {
+                                                    text: "Open the saved subtitle to check the first line.";
+                                                    font-size: 0.8rem;
+                                                    color: Theme.muted;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            AppButton {
+                                                label: "Open folder";
+                                                enabled: root.last-output != "";
+                                                clicked => { root.open-output-folder(); }
+                                            }
+                                            AppButton {
+                                                label: "Fix another file";
+                                                ghost: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.reset-sync(); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        }
+                                    }
+                                }
+
+                                if root.flow-state == FlowState.error : Card {
+                                    VerticalBox {
+                                        padding: 16px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: root.error-message == ""
+                                                ? "Could not fix this subtitle. Check the files and try again."
+                                                : root.error-message;
+                                            font-size: 0.88rem;
+                                            color: Theme.danger;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "Your original files were not changed.";
+                                            font-size: 0.8rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            AppButton {
+                                                label: "Choose files";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.pick-primary-file(); }
+                                            }
+                                            AppButton {
+                                                label: "Fix another file";
+                                                compact: true;
+                                                ghost: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.reset-sync(); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        }
+                                    }
+                                }
+
+                                // Advanced disclosure (collapsed by default)
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    AppButton {
+                                        label: root.show-sync-advanced ? "Hide advanced options" : "Advanced options";
+                                        compact: true;
+                                        ghost: true;
+                                        enabled: !root.is-running;
+                                        clicked => { root.show-sync-advanced = !root.show-sync-advanced; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                                }
+
+                                if root.show-sync-advanced : Card {
+                                    VerticalBox {
+                                        padding: 16px;
+                                        spacing: 12px;
+
+                                        GroupLabel { text: "Manual selection"; }
+                                        PathPicker {
+                                            label: "Your video";
+                                            text: root.reference-path;
+                                            placeholder: "Video, audio file, or an already-synced subtitle";
+                                            icon: @image-url("assets/icons/film.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-reference(); }
+                                        }
+                                        PathPicker {
+                                            label: "The subtitle to fix";
+                                            text: root.subtitle-path;
+                                            placeholder: "SRT, ASS, VTT, SUB, TTML, SBV, SMI, or STL";
+                                            icon: @image-url("assets/icons/subtitle.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-subtitle(); }
+                                        }
+
+                                        Rectangle { height: 1px; background: Theme.border; }
+
+                                        GroupLabel { text: "Output and engine"; }
+                                        HorizontalBox {
+                                            spacing: 12px;
+                                            VerticalBox {
+                                                horizontal-stretch: 1;
+                                                spacing: 4px;
+                                                Text {
+                                                    text: "Engine";
+                                                    font-size: 0.76rem;
+                                                    color: Theme.muted;
+                                                }
+                                                ComboBox {
+                                                    height: 36px;
+                                                    model: root.engine-model;
+                                                    current-value <=> root.engine-override;
+                                                    enabled: !root.is-running;
+                                                    selected => { root.settings-changed(); }
+                                                }
+                                            }
+                                            VerticalBox {
+                                                horizontal-stretch: 1;
+                                                spacing: 4px;
+                                                Text {
+                                                    text: "Subtitle encoding";
+                                                    font-size: 0.76rem;
+                                                    color: Theme.muted;
+                                                }
+                                                ComboBox {
+                                                    height: 36px;
+                                                    model: root.output-encoding-model;
+                                                    current-value <=> root.output-encoding;
+                                                    enabled: !root.is-running;
+                                                    selected => { root.settings-changed(); }
+                                                }
+                                            }
+                                        }
+                                        AppCheckBox {
+                                            text: "Overwrite the original subtitle instead of saving a new file";
+                                            checked <=> root.overwrite-input;
+                                            enabled: !root.is-running;
+                                            toggled => { root.settings-changed(); }
+                                        }
+                                        if root.sync-output-hint != "" : Text {
+                                            text: root.sync-output-hint;
+                                            font-size: 0.74rem;
+                                            color: Theme.faint;
+                                            wrap: word-wrap;
+                                        }
+
+                                        Rectangle { height: 1px; background: Theme.border; }
+
+                                        GroupLabel { text: "Other tools"; }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            AppButton {
+                                                label: "Shift timestamps";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.active-tab = 1; }
+                                            }
+                                            AppButton {
+                                                label: "Convert to SRT";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.active-tab = 2; }
+                                            }
+                                            AppButton {
+                                                label: "Batch sync";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.active-tab = 3; }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        }
+                                    }
+                                }
+                                Rectangle { vertical-stretch: 1; background: transparent; }
+                            }
+                        }
+
+                        // ---- Shift tab ----
+                        if root.active-tab == 1 : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalBox {
+                                width: 100%;
+                                padding-right: 4px;
+                                spacing: 12px;
+                                Card {
+                                    VerticalBox {
+                                        padding: 16px;
+                                        spacing: 12px;
+                                        PathPicker {
+                                            label: "Subtitle to shift";
+                                            text: root.shift-subtitle-path;
+                                            placeholder: "SRT, ASS, VTT, SUB, or other subtitle";
+                                            icon: @image-url("assets/icons/subtitle.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-shift-subtitle(); }
+                                        }
+                                        VerticalBox {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "Shift by (seconds)";
+                                                font-size: 0.76rem;
+                                                color: Theme.muted;
+                                            }
+                                            HorizontalBox {
+                                                spacing: 8px;
+                                                LineEdit {
+                                                    placeholder-text: "-1.5 or 0.25";
+                                                    text <=> root.shift-seconds;
+                                                    enabled: !root.is-running;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                Text {
+                                                    text: "seconds";
+                                                    font-size: 0.8rem;
+                                                    color: Theme.muted;
+                                                    vertical-alignment: center;
+                                                }
+                                                AppButton {
+                                                    label: "-0.5s";
+                                                    compact: true;
+                                                    enabled: !root.is-running;
+                                                    clicked => { root.nudge-shift(-0.5); }
+                                                }
+                                                AppButton {
+                                                    label: "+0.5s";
+                                                    compact: true;
+                                                    enabled: !root.is-running;
+                                                    clicked => { root.nudge-shift(0.5); }
+                                                }
+                                            }
+                                            Text {
+                                                text: "Positive values delay subtitles; negative values make them appear earlier. Millisecond precision is supported (for example 0.125).";
+                                                font-size: 0.76rem;
+                                                color: Theme.faint;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                        AppCheckBox {
+                                            text: "Add the shift amount to the filename (for example +1500ms_)";
+                                            checked <=> root.add-ms-prefix;
+                                            enabled: !root.is-running;
+                                            toggled => { root.settings-changed(); }
+                                        }
+                                        VerticalBox {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "Save shifted subtitle to";
+                                                font-size: 0.76rem;
+                                                color: Theme.muted;
+                                            }
+                                            ComboBox {
+                                                height: 36px;
+                                                model: root.manual-save-mode-model;
+                                                current-value <=> root.manual-save-mode;
+                                                enabled: !root.is-running;
+                                                selected => { root.settings-changed(); }
+                                            }
+                                        }
+                                        if root.manual-save-mode == "Destination folder" : PathPicker {
+                                            label: "Destination folder";
+                                            text: root.manual-destination-folder;
+                                            placeholder: "Choose a folder";
+                                            icon: @image-url("assets/icons/folder.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-manual-destination-folder(); }
+                                        }
+                                    }
+                                }
+                                HorizontalBox {
+                                    spacing: 10px;
+                                    AppButton {
+                                        label: root.is-running ? "Shifting..." : "Shift subtitle";
+                                        primary: true;
+                                        enabled: !root.is-running && root.shift-subtitle-path != "" && root.shift-seconds != "";
+                                        width: 210px;
+                                        clicked => { root.start-shift(); }
+                                    }
+                                    AppButton {
+                                        label: "Back to sync";
+                                        ghost: true;
+                                        enabled: !root.is-running;
+                                        clicked => { root.active-tab = 0; }
+                                    }
+                                }
+                                if root.shift-output-preview != "" : Text {
+                                    text: root.shift-output-preview;
+                                    font-size: 0.76rem;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+                                Rectangle { vertical-stretch: 1; background: transparent; }
+                            }
+                        }
+
+                        // ---- Convert tab ----
+                        if root.active-tab == 2 : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalBox {
+                                width: 100%;
+                                padding-right: 4px;
+                                spacing: 12px;
+                                Card {
+                                    VerticalBox {
+                                        padding: 16px;
+                                        spacing: 12px;
+                                        PathPicker {
+                                            label: "Subtitle to convert";
+                                            text: root.convert-subtitle-path;
+                                            placeholder: "VTT, ASS, SSA, SUB, TTML, SBV, SMI, or STL";
+                                            icon: @image-url("assets/icons/convert.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-convert-subtitle(); }
+                                        }
+                                        Text {
+                                            text: "Writes a UTF-8 .srt file next to the input subtitle.";
+                                            font-size: 0.76rem;
+                                            color: Theme.faint;
+                                        }
+                                    }
+                                }
+                                HorizontalBox {
+                                    spacing: 10px;
+                                    AppButton {
+                                        label: root.is-running ? "Converting..." : "Convert to SRT";
+                                        primary: true;
+                                        enabled: !root.is-running && root.convert-subtitle-path != "";
+                                        width: 210px;
+                                        clicked => { root.start-convert(); }
+                                    }
+                                    AppButton {
+                                        label: "Back to sync";
+                                        ghost: true;
+                                        enabled: !root.is-running;
+                                        clicked => { root.active-tab = 0; }
+                                    }
+                                }
+                                if root.convert-output-preview != "" : Text {
+                                    text: root.convert-output-preview;
+                                    font-size: 0.76rem;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+                                Rectangle { vertical-stretch: 1; background: transparent; }
+                            }
+                        }
+
+                        // ---- Batch tab ----
+                        if root.active-tab == 3 : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalBox {
+                                width: 100%;
+                                padding-right: 4px;
+                                spacing: 10px;
+                                Card {
+                                    VerticalBox {
+                                        padding: 14px;
+                                        spacing: 10px;
+                                        PathPicker {
+                                            label: "Single folder";
+                                            text: root.batch-folder;
+                                            placeholder: "Folder containing videos and subtitles";
+                                            icon: @image-url("assets/icons/folder.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-batch-folder(); }
+                                        }
+                                        Text {
+                                            text: "Or pair two folders:";
+                                            font-size: 0.76rem;
                                             color: Theme.muted;
                                         }
                                         HorizontalBox {
                                             spacing: 8px;
-                                            LineEdit {
-                                                placeholder-text: "-1.5 or 0.25";
-                                                text <=> root.shift-seconds;
+                                            PathPicker {
+                                                label: "Video folder";
+                                                text: root.batch-video-dir;
+                                                placeholder: "Videos";
+                                                icon: @image-url("assets/icons/film.svg");
                                                 enabled: !root.is-running;
                                                 horizontal-stretch: 1;
+                                                browse => { root.pick-batch-video-dir(); }
                                             }
+                                            PathPicker {
+                                                label: "Subtitle folder";
+                                                text: root.batch-subtitle-dir;
+                                                placeholder: "Subtitles";
+                                                icon: @image-url("assets/icons/subtitle.svg");
+                                                enabled: !root.is-running;
+                                                horizontal-stretch: 1;
+                                                browse => { root.pick-batch-subtitle-dir(); }
+                                            }
+                                        }
+                                        PathPicker {
+                                            label: "Output folder";
+                                            text: root.batch-output-dir;
+                                            placeholder: "Optional; defaults to saved output settings";
+                                            icon: @image-url("assets/icons/folder.svg");
+                                            enabled: !root.is-running;
+                                            browse => { root.pick-batch-output-dir(); }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 16px;
+                                            AppCheckBox {
+                                                text: "Include subfolders";
+                                                checked <=> root.batch-recursive;
+                                                enabled: !root.is-running;
+                                            }
+                                            AppCheckBox {
+                                                text: "Skip previously processed videos";
+                                                checked <=> root.skip-processed;
+                                                enabled: !root.is-running;
+                                                toggled => { root.settings-changed(); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
                                             Text {
-                                                text: "seconds";
-                                                font-size: 0.8rem;
+                                                text: root.processed-count + " in history";
+                                                font-size: 0.74rem;
                                                 color: Theme.muted;
                                                 vertical-alignment: center;
                                             }
                                             AppButton {
-                                                label: "-0.5s";
+                                                label: "Clear history";
                                                 compact: true;
+                                                ghost: true;
                                                 enabled: !root.is-running;
-                                                clicked => { root.nudge-shift(-0.5); }
-                                            }
-                                            AppButton {
-                                                label: "+0.5s";
-                                                compact: true;
-                                                enabled: !root.is-running;
-                                                clicked => { root.nudge-shift(0.5); }
+                                                clicked => { root.clear-processed(); }
                                             }
                                         }
-                                        Text {
-                                            text: "Positive values delay subtitles; negative values make them appear earlier. Millisecond precision is supported (for example 0.125).";
-                                            font-size: 0.76rem;
-                                            color: Theme.faint;
-                                            wrap: word-wrap;
-                                        }
                                     }
-                                    AppCheckBox {
-                                        text: "Add the shift amount to the filename (for example +1500ms_)";
-                                        checked <=> root.add-ms-prefix;
-                                        enabled: !root.is-running;
-                                        toggled => { root.settings-changed(); }
-                                    }
-                                    VerticalBox {
-                                        spacing: 6px;
-                                        Text {
-                                            text: "Save shifted subtitle to";
-                                            font-size: 0.68rem;
-                                            font-weight: 600;
-                                            color: Theme.muted;
-                                        }
-                                        ComboBox {
-                                            height: 36px;
-                                            model: root.manual-save-mode-model;
-                                            current-value <=> root.manual-save-mode;
-                                            enabled: !root.is-running;
-                                            selected => { root.settings-changed(); }
-                                        }
-                                    }
-                                    if root.manual-save-mode == "Destination folder" : PathPicker {
-                                        label: "Destination folder";
-                                        text: root.manual-destination-folder;
-                                        placeholder: "Choose a folder";
-                                        icon: @image-url("assets/icons/folder.svg");
-                                        enabled: !root.is-running;
-                                        browse => { root.pick-manual-destination-folder(); }
-                                    }
-                                }
-                            }
-                            HorizontalBox {
-                                spacing: 10px;
-                                AppButton {
-                                    label: root.is-running ? "Shifting..." : "Shift subtitle";
-                                    primary: true;
-                                    show-icon: true;
-                                    icon: @image-url("assets/icons/shift.svg");
-                                    enabled: !root.is-running && root.shift-subtitle-path != "" && root.shift-seconds != "";
-                                    width: 210px;
-                                    clicked => { root.start-shift(); }
-                                }
-                            }
-                            if root.shift-output-preview != "" : Text {
-                                text: root.shift-output-preview;
-                                font-size: 0.76rem;
-                                color: Theme.muted;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    // ---- Convert tab ----
-                    if root.active-tab == 2 : ScrollView {
-                        vertical-stretch: 1;
-                        VerticalBox {
-                            width: 100%;
-                            spacing: 12px;
-                            Card {
-                                VerticalBox {
-                                    padding: 18px;
-                                    spacing: 12px;
-                                    PathPicker {
-                                        label: "Subtitle to convert";
-                                        text: root.convert-subtitle-path;
-                                        placeholder: "VTT, ASS, SSA, SUB, TTML, SBV, SMI, or STL";
-                                        icon: @image-url("assets/icons/convert.svg");
-                                        enabled: !root.is-running;
-                                        browse => { root.pick-convert-subtitle(); }
-                                    }
-                                    Text {
-                                        text: "Writes a UTF-8 .srt file next to the input subtitle.";
-                                        font-size: 0.76rem;
-                                        color: Theme.faint;
-                                    }
-                                }
-                            }
-                            HorizontalBox {
-                                spacing: 10px;
-                                AppButton {
-                                    label: root.is-running ? "Converting..." : "Convert to SRT";
-                                    primary: true;
-                                    show-icon: true;
-                                    icon: @image-url("assets/icons/convert.svg");
-                                    enabled: !root.is-running && root.convert-subtitle-path != "";
-                                    width: 210px;
-                                    clicked => { root.start-convert(); }
-                                }
-                            }
-                            if root.convert-output-preview != "" : Text {
-                                text: root.convert-output-preview;
-                                font-size: 0.76rem;
-                                color: Theme.muted;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    // ---- Batch tab ----
-                    if root.active-tab == 3 : ScrollView {
-                        vertical-stretch: 1;
-                        VerticalBox {
-                            width: 100%;
-                            spacing: 4px;
-                        Card {
-                            VerticalBox {
-                                padding: 10px;
-                                spacing: 6px;
-                                PathPicker {
-                                    label: "Single folder";
-                                    text: root.batch-folder;
-                                    placeholder: "Folder containing videos and subtitles";
-                                    icon: @image-url("assets/icons/folder.svg");
-                                    enabled: !root.is-running;
-                                    browse => { root.pick-batch-folder(); }
-                                }
-                                Text {
-                                    text: "Or pair two folders:";
-                                    font-size: 0.72rem;
-                                    color: Theme.faint;
                                 }
                                 HorizontalBox {
-                                    spacing: 8px;
-                                    PathPicker {
-                                        label: "Video folder";
-                                        text: root.batch-video-dir;
-                                        placeholder: "Videos";
-                                        icon: @image-url("assets/icons/film.svg");
+                                    spacing: 10px;
+                                    AppButton {
+                                        label: "Load pairs";
                                         enabled: !root.is-running;
-                                        horizontal-stretch: 1;
-                                        browse => { root.pick-batch-video-dir(); }
-                                    }
-                                    PathPicker {
-                                        label: "Subtitle folder";
-                                        text: root.batch-subtitle-dir;
-                                        placeholder: "Subtitles";
-                                        icon: @image-url("assets/icons/subtitle.svg");
-                                        enabled: !root.is-running;
-                                        horizontal-stretch: 1;
-                                        browse => { root.pick-batch-subtitle-dir(); }
-                                    }
-                                }
-                                PathPicker {
-                                    label: "Output folder";
-                                    text: root.batch-output-dir;
-                                    placeholder: "Optional; defaults to saved output settings";
-                                    icon: @image-url("assets/icons/folder.svg");
-                                    enabled: !root.is-running;
-                                    browse => { root.pick-batch-output-dir(); }
-                                }
-                                HorizontalBox {
-                                    spacing: 16px;
-                                    AppCheckBox {
-                                        text: "Include subfolders";
-                                        checked <=> root.batch-recursive;
-                                        enabled: !root.is-running;
-                                    }
-                                    AppCheckBox {
-                                        text: "Skip previously processed videos";
-                                        checked <=> root.skip-processed;
-                                        enabled: !root.is-running;
-                                        toggled => { root.settings-changed(); }
-                                    }
-                                    Rectangle { horizontal-stretch: 1; background: transparent; }
-                                    Text {
-                                        text: root.processed-count + " in history";
-                                        font-size: 0.74rem;
-                                        color: Theme.muted;
-                                        vertical-alignment: center;
+                                        min-width: 120px;
+                                        clicked => { root.batch-load(); }
                                     }
                                     AppButton {
-                                        label: "Clear history";
-                                        compact: true;
+                                        label: root.is-running ? "Running batch..." : "Start batch";
+                                        primary: true;
+                                        enabled: !root.is-running && root.batch-rows.length > 0;
+                                        min-width: 160px;
+                                        clicked => { root.batch-start(); }
+                                    }
+                                    AppButton {
+                                        label: "Back to sync";
                                         ghost: true;
                                         enabled: !root.is-running;
-                                        clicked => { root.clear-processed(); }
+                                        clicked => { root.active-tab = 0; }
                                     }
                                 }
-                            }
-                        }
-                        HorizontalBox {
-                            spacing: 10px;
-                            AppButton {
-                                label: "Load pairs";
-                                enabled: !root.is-running;
-                                min-width: 120px;
-                                clicked => { root.batch-load(); }
-                            }
-                            AppButton {
-                                label: root.is-running ? "Running batch..." : "Start batch";
-                                primary: true;
-                                show-icon: true;
-                                icon: @image-url("assets/icons/play.svg");
-                                enabled: !root.is-running && root.batch-rows.length > 0;
-                                min-width: 160px;
-                                clicked => { root.batch-start(); }
-                            }
-                        }
-                        Text {
-                            text: root.batch-summary;
-                            font-size: 0.78rem;
-                            color: Theme.muted;
-                            wrap: word-wrap;
-                        }
-                        if root.batch-rows.length == 0 : Rectangle {
+                                Text {
+                                    text: root.batch-summary;
+                                    font-size: 0.78rem;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+                                if root.batch-rows.length == 0 : Rectangle {
                                     height: 110px;
                                     border-radius: Theme.radius-md;
                                     border-width: 1px;
@@ -1315,15 +1625,17 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                                Rectangle { vertical-stretch: 1; background: transparent; }
                             }
-                    }
+                        }
 
-                    // Power-tab feedback stays inline; the main flow uses its state machine.
-                    if root.active-tab != 0 && root.status-text != "" : Text {
-                        text: root.status-text;
-                        font-size: 0.78rem;
-                        color: root.status-color;
-                        wrap: word-wrap;
+                        // Power-tab feedback stays inline; the main flow uses its state machine.
+                        if root.active-tab != 0 && root.status-text != "" : Text {
+                            text: root.status-text;
+                            font-size: 0.78rem;
+                            color: root.status-color;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
@@ -1342,7 +1654,7 @@ export component MainWindow inherits Window {
                 x: (keys.width - self.width) / 2;
                 y: (keys.height - self.height) / 2;
                 width: min(720px, keys.width - 32px);
-                height: min(keys.height - 32px, 650px);
+                height: min(keys.height - 32px, 660px);
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -1381,61 +1693,71 @@ export component MainWindow inherits Window {
                             width: 100%;
                             spacing: 10px;
 
-                            SectionHeader { text: "SYNCING"; height: 22px; vertical-alignment: center; }
-                            VerticalBox {
-                                spacing: 10px;
-                                HorizontalBox {
-                                    spacing: 14px;
-                                    FormLabel { text: "Sync engine"; width: 210px; }
-                                    ComboBox {
-                                        height: 36px;
-                                        model: root.engine-model;
-                                        current-value <=> root.engine-override;
-                                        enabled: !root.is-running;
-                                        horizontal-stretch: 1;
-                                        selected => { root.settings-changed(); }
-                                    }
+                            GroupLabel { text: "Appearance"; }
+                            HorizontalBox {
+                                spacing: 14px;
+                                FormLabel { text: "Theme"; width: 210px; }
+                                ComboBox {
+                                    height: 36px;
+                                    model: root.theme-model;
+                                    current-value <=> root.theme-mode;
+                                    horizontal-stretch: 1;
+                                    selected => { root.settings-changed(); }
                                 }
-                                HorizontalBox {
-                                    spacing: 14px;
-                                    FormLabel { text: "Save synced subtitle to"; width: 210px; }
-                                    ComboBox {
-                                        height: 36px;
-                                        model: root.save-mode-model;
-                                        current-value <=> root.save-mode;
-                                        enabled: !root.is-running;
-                                        horizontal-stretch: 1;
-                                        selected => { root.settings-changed(); }
-                                    }
+                            }
+
+                            GroupLabel { text: "Syncing"; }
+                            HorizontalBox {
+                                spacing: 14px;
+                                FormLabel { text: "Sync engine"; width: 210px; }
+                                ComboBox {
+                                    height: 36px;
+                                    model: root.engine-model;
+                                    current-value <=> root.engine-override;
+                                    enabled: !root.is-running;
+                                    horizontal-stretch: 1;
+                                    selected => { root.settings-changed(); }
                                 }
-                                if root.save-mode == "Destination folder" : HorizontalBox {
-                                    spacing: 14px;
-                                    FormLabel { text: "Destination folder"; width: 210px; }
-                                    LineEdit {
-                                        placeholder-text: "Choose or paste a folder";
-                                        text <=> root.destination-folder;
-                                        enabled: !root.is-running;
-                                        horizontal-stretch: 1;
-                                        edited => { root.settings-changed(); }
-                                    }
-                                    AppButton {
-                                        label: "Choose";
-                                        compact: true;
-                                        enabled: !root.is-running;
-                                        clicked => { root.pick-destination-folder(); }
-                                    }
+                            }
+                            HorizontalBox {
+                                spacing: 14px;
+                                FormLabel { text: "Save synced subtitle to"; width: 210px; }
+                                ComboBox {
+                                    height: 36px;
+                                    model: root.save-mode-model;
+                                    current-value <=> root.save-mode;
+                                    enabled: !root.is-running;
+                                    horizontal-stretch: 1;
+                                    selected => { root.settings-changed(); }
                                 }
-                                HorizontalBox {
-                                    spacing: 14px;
-                                    FormLabel { text: "Encoding for saved files"; width: 210px; }
-                                    ComboBox {
-                                        height: 36px;
-                                        model: root.output-encoding-model;
-                                        current-value <=> root.output-encoding;
-                                        enabled: !root.is-running;
-                                        horizontal-stretch: 1;
-                                        selected => { root.settings-changed(); }
-                                    }
+                            }
+                            if root.save-mode == "Destination folder" : HorizontalBox {
+                                spacing: 14px;
+                                FormLabel { text: "Destination folder"; width: 210px; }
+                                LineEdit {
+                                    placeholder-text: "Choose or paste a folder";
+                                    text <=> root.destination-folder;
+                                    enabled: !root.is-running;
+                                    horizontal-stretch: 1;
+                                    edited => { root.settings-changed(); }
+                                }
+                                AppButton {
+                                    label: "Browse";
+                                    compact: true;
+                                    enabled: !root.is-running;
+                                    clicked => { root.pick-destination-folder(); }
+                                }
+                            }
+                            HorizontalBox {
+                                spacing: 14px;
+                                FormLabel { text: "Encoding for saved files"; width: 210px; }
+                                ComboBox {
+                                    height: 36px;
+                                    model: root.output-encoding-model;
+                                    current-value <=> root.output-encoding;
+                                    enabled: !root.is-running;
+                                    horizontal-stretch: 1;
+                                    selected => { root.settings-changed(); }
                                 }
                             }
                             AppCheckBox {
@@ -1458,7 +1780,7 @@ export component MainWindow inherits Window {
                             }
 
                             AppButton {
-                                label: root.show-advanced ? "Hide advanced options" : "Show advanced options";
+                                label: root.show-advanced ? "Hide advanced settings" : "Show advanced settings";
                                 compact: true;
                                 ghost: true;
                                 width: 210px;
@@ -1468,7 +1790,7 @@ export component MainWindow inherits Window {
                             if root.show-advanced : VerticalBox {
                                 spacing: 10px;
                                 Rectangle { height: 1px; background: Theme.border; }
-                                SectionHeader { text: "ADVANCED"; height: 22px; vertical-alignment: center; }
+                                GroupLabel { text: "Advanced"; }
                                 AppCheckBox {
                                     text: "Overwrite the original subtitle instead of saving a new file";
                                     checked <=> root.overwrite-input;
@@ -1577,6 +1899,7 @@ export component MainWindow inherits Window {
                                     toggled => { root.settings-changed(); }
                                 }
                             }
+                            Rectangle { vertical-stretch: 1; background: transparent; }
                         }
                     }
                 }
@@ -1596,7 +1919,7 @@ export component MainWindow inherits Window {
                 x: (keys.width - self.width) / 2;
                 y: (keys.height - self.height) / 2;
                 width: min(580px, keys.width - 32px);
-                height: min(520px, keys.height - 32px);
+                height: min(560px, keys.height - 32px);
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -1686,19 +2009,15 @@ export component MainWindow inherits Window {
                         wrap: word-wrap;
                     }
                     HorizontalBox {
-                        spacing: 10px;
+                        spacing: 8px;
                         AppButton {
                             label: "Check for updates";
                             compact: true;
-                            show-icon: true;
-                            icon: @image-url("assets/icons/sync.svg");
                             clicked => { root.check-updates(); }
                         }
                         AppButton {
                             label: "Install update";
                             compact: true;
-                            show-icon: true;
-                            icon: @image-url("assets/icons/play.svg");
                             clicked => { root.install-update(); }
                         }
                         AppButton {
@@ -1715,6 +2034,86 @@ export component MainWindow inherits Window {
                         wrap: word-wrap;
                     }
                     Rectangle { vertical-stretch: 1; background: transparent; }
+                    HorizontalBox {
+                        spacing: 8px;
+                        AppButton {
+                            label: "Open log";
+                            compact: true;
+                            ghost: true;
+                            clicked => {
+                                root.show-about = false;
+                                root.show-log = true;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                    }
+                }
+            }
+        }
+
+        // ---- Session log overlay ----
+        if root.show-log : Rectangle {
+            x: 0;
+            y: 0;
+            width: keys.width;
+            height: keys.height;
+            background: Theme.backdrop;
+            TouchArea { clicked => { } }
+
+            Rectangle {
+                x: (keys.width - self.width) / 2;
+                y: (keys.height - self.height) / 2;
+                width: min(680px, keys.width - 32px);
+                height: min(540px, keys.height - 32px);
+                border-radius: Theme.radius-lg;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.surface;
+                TouchArea { clicked => { } }
+
+                VerticalBox {
+                    padding: 20px;
+                    spacing: 12px;
+                    HorizontalBox {
+                        spacing: 10px;
+                        Text {
+                            text: "Session log";
+                            font-size: 1.15rem;
+                            font-weight: 700;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        AppButton {
+                            label: "Clear log";
+                            compact: true;
+                            ghost: true;
+                            clicked => { root.clear-log(); }
+                        }
+                        AppButton {
+                            label: "Close";
+                            compact: true;
+                            clicked => { root.show-log = false; }
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.surface-2;
+                        ScrollView {
+                            VerticalBox {
+                                padding: 12px;
+                                Text {
+                                    text: root.log-text == "" ? "No log entries yet." : root.log-text;
+                                    font-size: 0.78rem;
+                                    color: root.log-text == "" ? Theme.muted : Theme.text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

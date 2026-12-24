@@ -30,8 +30,10 @@ pub const OUTPUT_ENCODING_LABELS: [&str; 4] =
     ["UTF-8 with BOM", "UTF-8", "Same as input", "Disabled"];
 
 /// Labels offered for the engine override (kept in sync with the Slint model).
-#[cfg(test)]
-pub const ENGINE_LABELS: [&str; 3] = ["Auto", "alass", "ffsubsync"];
+pub const ENGINE_LABELS: [&str; 3] = ["Automatic (best match)", "alass", "ffsubsync"];
+
+/// Labels offered for the desktop appearance preference.
+pub const THEME_LABELS: [&str; 3] = ["Follows system", "Light", "Dark"];
 
 /// Human label for an automatic-save [`SaveMode`].
 #[must_use]
@@ -109,9 +111,9 @@ pub fn parse_output_encoding(label: &str) -> OutputEncoding {
 #[must_use]
 pub fn engine_label(sync_tool: &str) -> &'static str {
     match sync_tool.trim().to_ascii_lowercase().as_str() {
-        "alass" => "alass",
-        "ffsubsync" => "ffsubsync",
-        _ => "Auto",
+        "alass" => ENGINE_LABELS[1],
+        "ffsubsync" => ENGINE_LABELS[2],
+        _ => ENGINE_LABELS[0],
     }
 }
 
@@ -122,6 +124,26 @@ pub fn engine_config_value(label: &str) -> &'static str {
         "alass" => "alass",
         "ffsubsync" => "ffsubsync",
         _ => "auto",
+    }
+}
+
+/// Label shown in the appearance dropdown for a persisted `theme` value.
+#[must_use]
+pub fn theme_label(theme: &str) -> &'static str {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "light" => THEME_LABELS[1],
+        "dark" => THEME_LABELS[2],
+        _ => THEME_LABELS[0],
+    }
+}
+
+/// Persisted `theme` value for an appearance dropdown label.
+#[must_use]
+pub fn theme_config_value(label: &str) -> &'static str {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
     }
 }
 
@@ -159,7 +181,7 @@ pub struct SettingsForm {
     pub check_updates_startup: bool,
     pub sync_extracted_tracks_against_audio: bool,
     pub always_on_top: bool,
-    pub dark_theme: bool,
+    pub theme_mode: String,
     pub overwrite_input: bool,
     pub remember_changes: bool,
 }
@@ -193,7 +215,7 @@ impl SettingsForm {
             check_updates_startup: cfg.check_updates_startup,
             sync_extracted_tracks_against_audio: cfg.sync_extracted_tracks_against_audio,
             always_on_top: cfg.always_on_top,
-            dark_theme: cfg.dark_theme,
+            theme_mode: theme_label(&cfg.theme).to_string(),
             overwrite_input: cfg.save_mode == SaveMode::OverwriteInput,
             remember_changes: cfg.remember_changes,
         }
@@ -233,12 +255,9 @@ impl SettingsForm {
         cfg.check_updates_startup = self.check_updates_startup;
         cfg.sync_extracted_tracks_against_audio = self.sync_extracted_tracks_against_audio;
         cfg.always_on_top = self.always_on_top;
-        cfg.dark_theme = self.dark_theme;
-        cfg.theme = if self.dark_theme {
-            "dark".to_string()
-        } else {
-            "light".to_string()
-        };
+        cfg.theme = theme_config_value(&self.theme_mode).to_string();
+        // Keep the legacy boolean key meaningful for older builds/config readers.
+        cfg.dark_theme = cfg.theme == "dark";
         cfg.remember_changes = self.remember_changes;
     }
 }
@@ -260,6 +279,29 @@ mod tests {
         }
         for label in ENGINE_LABELS {
             assert_eq!(engine_label(engine_config_value(label)), label);
+        }
+        for label in THEME_LABELS {
+            assert_eq!(theme_label(theme_config_value(label)), label);
+        }
+    }
+
+    #[test]
+    fn theme_mode_round_trips_system_light_and_dark() {
+        for (label, stored) in [
+            ("Follows system", "system"),
+            ("Light", "light"),
+            ("Dark", "dark"),
+        ] {
+            let cfg = AppConfig {
+                theme: stored.into(),
+                ..Default::default()
+            };
+            let form = SettingsForm::from_config(&cfg);
+            assert_eq!(form.theme_mode, label);
+            let mut applied = AppConfig::default();
+            form.apply_to_config(&mut applied);
+            assert_eq!(applied.theme, stored);
+            assert_eq!(applied.dark_theme, stored == "dark");
         }
     }
 
@@ -290,7 +332,7 @@ mod tests {
             check_updates_startup: false,
             sync_extracted_tracks_against_audio: false,
             always_on_top: true,
-            dark_theme: false,
+            theme: "light".into(),
             remember_changes: false,
             ..Default::default()
         };
@@ -361,7 +403,7 @@ mod tests {
             output_encoding: OutputEncoding::Disabled,
             ..Default::default()
         });
-        assert_eq!(form.engine, "Auto");
+        assert_eq!(form.engine, "Automatic (best match)");
         let mut cfg = AppConfig {
             encoding_override: Some("windows-1252".into()),
             language_hint: Some("en".into()),
