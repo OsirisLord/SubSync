@@ -8,11 +8,18 @@
 **Scope:** Rust workspace, Windows `llvm-mingw` build, CLI, Slint desktop app, updater, installer script, docs, and CI workflows.
 
 > **Post-audit update note:** The baseline audit below recorded **129 tests**
-> on `v0.1.2` (2026-12-23). Subsequent CLI-first feature additions (`repair`,
-> `retime`, `normalize`, `extract`, image-subtitle detection) brought the
-> verified suite to ~161 tests prior to final desktop and `watch` additions;
-> refresh the exact total after branch integration. Optional Authenticode
-> signing and a non-breaking `cargo-deny` CI job are now wired in `ci.yml`.
+> on `v0.1.2` (2026-12-23). After merging the CLI-first features (`repair`,
+> `retime`, `normalize`, `extract`, `watch`, image-subtitle detection) and
+> desktop UI wiring, the full workspace suite passes **167 tests** (0 failed)
+> under `x86_64-pc-windows-gnullvm`: `subsync-cli` 29 (2 unit + 27 integration),
+> `subsync-config` 11, `subsync-core` 8, `subsync-desktop` 16, `subsync-engines`
+> 21, `subsync-jobs` 15, `subsync-media` 6, `subsync-platform` 4,
+> `subsync-subtitle` 40, `subsync-synchronization` 9, `subsync-updater` 8.
+> Release binaries and the Inno Setup 6.7.3 installer
+> (`SubSync-0.1.2-windows-x64-setup.exe`, 10,519,454 bytes) compiled cleanly
+> locally with `ISCC.exe` after adding `CloseApplicationsFilter` for the
+> updater handoff. Optional Authenticode signing and a non-breaking
+> `cargo-deny` CI job are now wired in `ci.yml`.
 
 ## A. Executive Summary
 

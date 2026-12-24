@@ -40,9 +40,9 @@ All notable changes to SubSync are listed here. Versions follow
 
 ### Notes
 
-- The CLI-first workspace suite was verified at ~161 tests prior to final
-  desktop and `watch` additions; exact merged test counts will be refreshed in
-  `QA_REPORT.md` after integration.
+- Full post-merge workspace suite verified at **167 passed, 0 failed** on
+  `x86_64-pc-windows-gnullvm` (`cargo fmt`, `cargo clippy -D warnings`, and
+  `cargo test --workspace --locked` all exit `0`).
 - Linux/macOS native CLI binaries remain a stretch goal, not a release promise
   (Debian Bookworm Docker CLI images are validated in CI).
 
