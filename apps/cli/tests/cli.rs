@@ -932,3 +932,209 @@ fn extract_lists_and_extracts_embedded_subtitle_streams() {
             .contains("Hello embedded")
     );
 }
+
+#[test]
+fn watch_help_lists_expected_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = cli(dir.path()).args(["watch", "--help"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for flag in [
+        "--recursive",
+        "--interval-secs",
+        "--max-cycles",
+        "--repair",
+        "--strip-hi",
+        "--engine",
+        "--save-mode",
+        "--save-folder",
+        "--continue-on-error",
+    ] {
+        assert!(stdout.contains(flag), "missing {flag} in:\n{stdout}");
+    }
+}
+
+#[test]
+fn watch_rejects_invalid_folder_and_zero_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+
+    let missing = dir.path().join("does-not-exist");
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["watch"])
+        .arg(&missing)
+        .args(["--max-cycles", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+
+    let file_path = dir.path().join("not-a-dir.mkv");
+    std::fs::write(&file_path, b"").unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["watch"])
+        .arg(&file_path)
+        .args(["--max-cycles", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+
+    let watch_dir = dir.path().join("incoming");
+    std::fs::create_dir_all(&watch_dir).unwrap();
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["watch"])
+        .arg(&watch_dir)
+        .args(["--interval-secs", "0", "--max-cycles", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["watch"])
+        .arg(&watch_dir)
+        .args([
+            "--save-mode",
+            "select_destination_folder",
+            "--max-cycles",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+}
+
+#[test]
+fn watch_max_cycles_one_json_skips_generated_outputs_without_hanging() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let watch_dir = dir.path().join("media");
+    std::fs::create_dir_all(&watch_dir).unwrap();
+    std::fs::write(watch_dir.join("movie.mkv"), b"video").unwrap();
+    std::fs::write(watch_dir.join("movie.synced.srt"), b"1\n").unwrap();
+    std::fs::write(watch_dir.join("movie_repaired.srt"), b"1\n").unwrap();
+    std::fs::write(watch_dir.join("movie_retimed.srt"), b"1\n").unwrap();
+    std::fs::write(watch_dir.join("movie_utf8.srt"), b"1\n").unwrap();
+    std::fs::write(watch_dir.join("backup_movie.srt"), b"1\n").unwrap();
+    std::fs::write(watch_dir.join("notes.txt"), b"ignore me").unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["watch"])
+        .arg(&watch_dir)
+        .args(["--max-cycles", "1", "--interval-secs", "1", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let summary = &lines[0]["summary"];
+    assert_eq!(summary["cycles"], 1);
+    assert_eq!(summary["total"], 0);
+    assert_eq!(summary["ok"], 0);
+    assert_eq!(summary["failed"], 0);
+    assert_eq!(summary["skipped"], 0);
+    assert_eq!(summary["needs_review"], 0);
+}
+
+#[test]
+fn watch_syncs_once_and_does_not_loop_on_own_output() {
+    let root = workspace_root();
+    if !alass_available(&root) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    std::fs::write(&cfg, r#"{"sync_tool":"alass"}"#).unwrap();
+    let watch_dir = dir.path().join("incoming");
+    std::fs::create_dir_all(&watch_dir).unwrap();
+
+    let sample = watch_dir.join("sample.srt");
+    std::fs::write(
+        &sample,
+        "1\n00:00:01,000 --> 00:00:03,000\n[music] Hello\n\n2\n00:00:02,000 --> 00:00:04,000\nWorld\n",
+    )
+    .unwrap();
+    let video = watch_dir.join("sample.mkv");
+    let Ok(status) = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(&sample)
+        .args(["-c:s", "srt"])
+        .arg(&video)
+        .status()
+    else {
+        return;
+    };
+    if !status.success() {
+        return;
+    }
+
+    let out = cli(&root)
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args(["watch"])
+        .arg(&watch_dir)
+        .args([
+            "--max-cycles",
+            "2",
+            "--interval-secs",
+            "1",
+            "--engine",
+            "alass",
+            "--repair",
+            "--strip-hi",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["ok"], true);
+    assert_eq!(lines[0]["skipped"], false);
+    assert_eq!(lines[0]["repair"]["changed"], true);
+    let synced_path = PathBuf::from(lines[0]["output"].as_str().unwrap());
+    assert!(synced_path.is_file());
+    assert!(
+        synced_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains(".synced."),
+        "{}",
+        synced_path.display()
+    );
+    let synced_text = std::fs::read_to_string(&synced_path).unwrap();
+    assert!(!synced_text.contains("[music]"), "{synced_text}");
+
+    let summary = &lines[1]["summary"];
+    assert_eq!(summary["cycles"], 2);
+    assert_eq!(summary["total"], 1);
+    assert_eq!(summary["ok"], 1);
+    assert_eq!(summary["failed"], 0);
+}
