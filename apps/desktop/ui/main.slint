@@ -31,35 +31,44 @@ export struct BatchRow {
     kind: int,
 }
 
-// Single source of truth for color, radius, and spacing tokens.
+// Single source of truth for color, radius, typography, and motion tokens.
 // Components read Theme.* so light/dark switching is instant and consistent.
 export global Theme {
     in-out property <bool> dark: true;
+    in-out property <bool> reveal: true;
 
-    out property <brush> bg: dark ? #0B0F14 : #F5F5F7;
-    out property <brush> sidebar: dark ? #0F151E : #FFFFFF;
-    out property <brush> surface: dark ? #141B25 : #FFFFFF;
-    out property <brush> surface-2: dark ? #1B2432 : #EEF1F5;
-    out property <brush> surface-3: dark ? #222D3D : #E4E8EE;
-    out property <brush> border: dark ? #243041 : #E1E5EB;
-    out property <brush> border-strong: dark ? #33435A : #CDD3DC;
-    out property <brush> text: dark ? #F3F6FA : #101828;
-    out property <brush> muted: dark ? #9BA8BA : #5A6474;
-    out property <brush> faint: dark ? #6E7C90 : #8A94A3;
-    out property <brush> accent: dark ? #2DD4BF : #0F766E;
-    out property <brush> accent-soft: dark ? #12312F : #E2F3F0;
-    out property <brush> primary: dark ? #0D9488 : #0F766E;
-    out property <brush> primary-hover: dark ? #14B8A6 : #115E59;
-    out property <brush> primary-pressed: dark ? #0F766E : #0B4F4A;
-    out property <brush> on-primary: #FFFFFF;
+    // Light: #FFFFFF / #F5F5F7 / #1D1D1F / #6E6E73 / rgba(0,0,0,.08) / #007AFF
+    // Dark:  #1C1C1E / #2C2C2E / #F5F5F7 / #A1A1A6 / rgba(255,255,255,.10) / #0A84FF
+    out property <brush> bg: dark ? #1C1C1E : #FFFFFF;
+    out property <brush> sidebar: dark ? #1C1C1E : #F5F5F7;
+    out property <brush> surface: dark ? #2C2C2E : #F5F5F7;
+    out property <brush> surface-2: dark ? #3A3A3C : #ECECEF;
+    out property <brush> surface-3: dark ? #48484A : #E2E2E6;
+    out property <brush> border: dark ? #FFFFFF1A : #00000014;
+    out property <brush> border-strong: dark ? #FFFFFF33 : #00000029;
+    out property <brush> text: dark ? #F5F5F7 : #1D1D1F;
+    out property <brush> muted: dark ? #A1A1A6 : #6E6E73;
+    // Kept equal to muted so every secondary label meets WCAG AA (>= 4.5:1).
+    out property <brush> faint: dark ? #A1A1A6 : #6E6E73;
+    out property <brush> accent: dark ? #0A84FF : #007AFF;
+    out property <brush> accent-soft: dark ? #0A84FF29 : #007AFF1F;
+    // Primary button surfaces keep the accent hue while holding >= 4.5:1 for
+    // their label colour (white on #0066CC; black on #0A84FF).
+    out property <brush> primary: dark ? #0A84FF : #0066CC;
+    out property <brush> primary-hover: dark ? #3D9BFF : #005BB8;
+    out property <brush> primary-pressed: dark ? #0074E0 : #0051A3;
+    out property <brush> on-primary: dark ? #000000 : #FFFFFF;
     out property <brush> success: dark ? #6FCF8E : #1F7A3D;
     out property <brush> warning: dark ? #E8C25A : #8A6D1A;
     out property <brush> danger: dark ? #F27B7B : #B3261E;
-    out property <brush> backdrop: dark ? #00000099 : #10182855;
+    out property <brush> backdrop: dark ? #00000099 : #00000059;
 
     out property <length> radius-sm: 6px;
-    out property <length> radius-md: 10px;
-    out property <length> radius-lg: 14px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <duration> motion-fast: 120ms;
+    out property <duration> motion-base: 160ms;
+    out property <duration> motion-slow: 180ms;
 }
 
 // ---- Reusable primitives -------------------------------------------------
@@ -75,47 +84,60 @@ component AppButton inherits Rectangle {
     callback clicked();
 
     horizontal-stretch: 0;
-    height: root.compact ? 32px : 42px;
+    height: root.compact ? 32px : 48px;
     min-width: root.compact ? 64px : 88px;
-    border-radius: 8px;
-    opacity: root.enabled ? 1.0 : 0.42;
-    border-width: key-area.has-focus
-        ? 2px
-        : (root.primary || root.ghost ? 0px : 1px);
-    border-color: key-area.has-focus
-        ? (root.primary ? Theme.text : Theme.accent)
-        : Theme.border-strong;
-    background: !root.enabled
-        ? (root.primary ? Theme.primary : Theme.surface-2)
-        : root.primary
-            ? (touch.pressed ? Theme.primary-pressed : touch.has-hover ? Theme.primary-hover : Theme.primary)
-            : root.ghost
-                ? (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent)
-                : (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : Theme.surface);
-    animate background { duration: 140ms; }
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.55;
 
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
 
-    HorizontalBox {
-        padding-left: 14px;
-        padding-right: 14px;
-        spacing: 8px;
-        alignment: LayoutAlignment.center;
-        if root.show-icon : Image {
-            source: root.icon;
-            width: 16px;
-            height: 16px;
-            colorize: !root.enabled ? Theme.faint : root.primary ? Theme.on-primary : Theme.text;
+    // Inner surface shrinks to 97% on press without moving neighbouring layout.
+    press-surface := Rectangle {
+        x: touch.pressed ? root.width * 0.015 : 0px;
+        y: touch.pressed ? root.height * 0.03 : 0px;
+        width: root.width - (touch.pressed ? root.width * 0.03 : 0px);
+        height: root.height - (touch.pressed ? root.height * 0.06 : 0px);
+        border-radius: Theme.radius-md;
+        border-width: key-area.has-focus
+            ? 2px
+            : ((root.primary && root.enabled) || root.ghost ? 0px : 1px);
+        border-color: key-area.has-focus
+            ? (root.primary && root.enabled ? Theme.on-primary : Theme.accent)
+            : Theme.border-strong;
+        background: !root.enabled
+            ? Theme.surface-2
+            : root.primary
+                ? (touch.pressed ? Theme.primary-pressed : touch.has-hover ? Theme.primary-hover : Theme.primary)
+                : root.ghost
+                    ? (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent)
+                    : (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : Theme.surface);
+        // Border colour is intentionally not animated so keyboard focus rings appear instantly.
+        animate x, y, width, height, background {
+            duration: Theme.motion-fast;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
-        Text {
-            text: root.label;
-            font-size: 0.85rem;
-            font-weight: root.primary ? 600 : 500;
-            color: !root.enabled ? Theme.text : root.primary ? Theme.on-primary : Theme.text;
-            vertical-alignment: center;
-            horizontal-alignment: center;
+
+        HorizontalBox {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            alignment: LayoutAlignment.center;
+            if root.show-icon : Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: !root.enabled ? Theme.muted : root.primary ? Theme.on-primary : Theme.text;
+            }
+            Text {
+                text: root.label;
+                font-size: 0.875rem;
+                font-weight: root.primary ? 600 : 500;
+                color: !root.enabled ? Theme.muted : root.primary ? Theme.on-primary : Theme.text;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
         }
     }
 
@@ -147,23 +169,23 @@ component NavItem inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
-    height: 38px;
-    border-radius: 8px;
+    height: 40px;
+    border-radius: Theme.radius-md;
     border-width: key-nav.has-focus ? 2px : 0px;
     border-color: Theme.accent;
     background: root.selected
         ? Theme.accent-soft
         : touch.has-hover && root.enabled ? Theme.surface-2 : transparent;
-    animate background { duration: 140ms; }
+    animate background { duration: Theme.motion-fast; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
 
     HorizontalBox {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
         Image {
             source: root.icon;
             width: 18px;
@@ -172,17 +194,11 @@ component NavItem inherits Rectangle {
         }
         Text {
             text: root.label;
-            font-size: 0.86rem;
-            font-weight: root.selected ? 600 : 400;
+            font-size: 0.875rem;
+            font-weight: root.selected ? 600 : 500;
             color: root.enabled ? (root.selected ? Theme.text : Theme.muted) : Theme.faint;
             vertical-alignment: center;
             horizontal-stretch: 1;
-        }
-        if root.selected : Rectangle {
-            width: 3px;
-            height: 16px;
-            border-radius: 2px;
-            background: Theme.accent;
         }
     }
 
@@ -213,7 +229,7 @@ component PathPicker inherits Rectangle {
     in property <bool> enabled: true;
     callback browse();
 
-    height: 56px;
+    height: 64px;
     border-radius: Theme.radius-md;
     border-width: 1px;
     border-color: Theme.border;
@@ -222,12 +238,12 @@ component PathPicker inherits Rectangle {
     VerticalBox {
         padding-left: 12px;
         padding-right: 8px;
-        padding-top: 6px;
-        padding-bottom: 6px;
+        padding-top: 4px;
+        padding-bottom: 4px;
         spacing: 4px;
         Text {
             text: root.label;
-            font-size: 0.68rem;
+            font-size: 0.8125rem;
             font-weight: 600;
             color: Theme.muted;
         }
@@ -237,12 +253,12 @@ component PathPicker inherits Rectangle {
                 source: root.icon;
                 width: 16px;
                 height: 16px;
-                colorize: root.enabled ? Theme.accent : Theme.faint;
+                colorize: root.enabled ? Theme.muted : Theme.faint;
             }
             Text {
                 text: root.text == "" ? root.placeholder : root.text;
-                color: root.text == "" ? Theme.faint : Theme.text;
-                font-size: 0.84rem;
+                color: root.text == "" ? Theme.muted : Theme.text;
+                font-size: 0.875rem;
                 overflow: elide;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -278,12 +294,12 @@ component FileChip inherits Rectangle {
             source: @image-url("assets/icons/subtitle.svg");
             width: 16px;
             height: 16px;
-            colorize: Theme.accent;
+            colorize: Theme.muted;
             vertical-alignment: center;
         }
         Text {
             text: root.prefix + root.name + root.suffix;
-            font-size: 0.84rem;
+            font-size: 0.875rem;
             color: Theme.text;
             overflow: elide;
             vertical-alignment: center;
@@ -304,22 +320,26 @@ component Card inherits Rectangle {
     border-radius: Theme.radius-lg;
     border-width: 1px;
     border-color: Theme.border;
+    opacity: Theme.reveal ? 1.0 : 0.95;
+    animate opacity { duration: Theme.motion-slow; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     @children
 }
 
 component FormLabel inherits Text {
     height: 36px;
-    font-size: 0.82rem;
+    font-size: 0.8125rem;
     color: Theme.muted;
     vertical-alignment: center;
+    line-height-factor: 1.5;
 }
 
 component GroupLabel inherits Text {
     height: 20px;
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
     font-weight: 600;
     color: Theme.text;
     vertical-alignment: center;
+    line-height-factor: 1.5;
 }
 
 component ProgressBar inherits Rectangle {
@@ -331,8 +351,8 @@ component ProgressBar inherits Rectangle {
         width: root.width * root.value.clamp(0.0, 1.0);
         height: 100%;
         border-radius: 3px;
-        background: Theme.accent;
-        animate width { duration: 160ms; }
+        background: Theme.primary;
+        animate width { duration: Theme.motion-base; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     }
 }
 
@@ -342,28 +362,33 @@ component AppCheckBox inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled();
 
-    height: 26px;
+    height: 28px;
     background: transparent;
+    border-radius: Theme.radius-sm;
+    border-width: key-check.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
     accessible-role: checkbox;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
 
     HorizontalBox {
         spacing: 0px;
+        padding-left: 4px;
         VerticalBox {
             width: 18px;
             alignment: LayoutAlignment.center;
             Rectangle {
                 width: 18px;
                 height: 18px;
-                border-radius: 5px;
+                border-radius: 4px;
                 border-width: 1px;
                 border-color: !root.enabled ? Theme.border
                     : root.checked ? Theme.primary
                     : Theme.border-strong;
                 background: root.checked
                     ? (root.enabled ? Theme.primary : Theme.border-strong)
-                    : Theme.surface;
+                    : Theme.bg;
+                animate background, border-color { duration: Theme.motion-fast; easing: cubic-bezier(0.23, 1, 0.32, 1); }
                 if root.checked : Path {
                     x: 0px;
                     y: 0px;
@@ -378,14 +403,27 @@ component AppCheckBox inherits Rectangle {
                 }
             }
         }
-        Rectangle { width: 9px; background: transparent; }
+        Rectangle { width: 8px; background: transparent; }
         Text {
             text: root.text;
-            height: 26px;
-            font-size: 0.82rem;
-            color: root.enabled ? Theme.text : Theme.faint;
+            height: 28px;
+            font-size: 0.875rem;
+            color: root.enabled ? Theme.text : Theme.muted;
             vertical-alignment: center;
             horizontal-stretch: 1;
+        }
+    }
+    key-check := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
+                root.checked = !root.checked;
+                root.toggled();
+                accept
+            } else {
+                reject
+            }
         }
     }
     touch := TouchArea {
@@ -406,12 +444,12 @@ component TitleBarButton inherits Rectangle {
     in property <bool> is-close: false;
     callback clicked();
 
-    width: 46px;
+    width: 48px;
     height: 40px;
     background: touch.pressed
         ? (root.is-close ? Theme.danger : Theme.surface-3)
         : touch.has-hover ? Theme.surface-2 : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.motion-fast; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
     accessible-role: button;
     accessible-label: root.label;
@@ -422,7 +460,7 @@ component TitleBarButton inherits Rectangle {
         width: 100%;
         height: 100%;
         text: root.glyph;
-        font-size: 0.86rem;
+        font-size: 0.875rem;
         color: touch.has-hover && root.is-close ? #FFFFFF : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -467,7 +505,7 @@ component TitleBar inherits Rectangle {
     WindowMoveArea {
         x: 0;
         y: 0;
-        width: parent.width - 138px;
+        width: parent.width - 144px;
         height: parent.height;
     }
 
@@ -482,7 +520,7 @@ component TitleBar inherits Rectangle {
     HorizontalBox {
         x: 0;
         y: 0;
-        width: parent.width - 138px;
+        width: parent.width - 144px;
         height: parent.height;
         padding-left: 12px;
         spacing: 8px;
@@ -494,7 +532,7 @@ component TitleBar inherits Rectangle {
         }
         Text {
             text: "SubSync";
-            font-size: 0.86rem;
+            font-size: 0.875rem;
             font-weight: 600;
             color: Theme.text;
             vertical-alignment: center;
@@ -502,9 +540,9 @@ component TitleBar inherits Rectangle {
     }
 
     HorizontalBox {
-        x: parent.width - 138px;
+        x: parent.width - 144px;
         y: 0;
-        width: 138px;
+        width: 144px;
         height: parent.height;
         spacing: 0;
         padding: 0;
@@ -539,6 +577,8 @@ export component MainWindow inherits Window {
     min-height: 560px;
     always-on-top: root.pin-on-top;
     background: Theme.bg;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
 
     forward-focus: keys;
 
@@ -678,15 +718,30 @@ export component MainWindow inherits Window {
     callback toggle-maximize-window();
     callback close-window();
 
+    // Fades newly shown surfaces from 95% to 100% opacity (never scale(0)).
+    // Slint disables all animations automatically when the OS requests reduced motion.
+    reveal-timer := Timer {
+        interval: 20ms;
+        running: false;
+        triggered => { Theme.reveal = true; }
+    }
+    function pulse-surface() {
+        Theme.reveal = false;
+        reveal-timer.restart();
+    }
+
     init => {
         Theme.dark = root.effective-dark;
+        Theme.reveal = true;
         Palette.color-scheme = root.effective-dark ? ColorScheme.dark : ColorScheme.light;
     }
     changed effective-dark => {
         Theme.dark = root.effective-dark;
         Palette.color-scheme = root.effective-dark ? ColorScheme.dark : ColorScheme.light;
     }
+    changed flow-state => { root.pulse-surface(); }
     changed active-tab => {
+        root.pulse-surface();
         if !root.is-running {
             root.status-kind = StatusKind.info;
             root.status-text = root.active-tab == 1
@@ -696,6 +751,9 @@ export component MainWindow inherits Window {
                 : "";
         }
     }
+    changed show-settings => { if root.show-settings { root.pulse-surface(); } }
+    changed show-about => { if root.show-about { root.pulse-surface(); } }
+    changed show-log => { if root.show-log { root.pulse-surface(); } }
     changed shift-subtitle-path => { root.refresh-preview(); }
     changed shift-seconds => { root.refresh-preview(); }
     changed convert-subtitle-path => { root.refresh-preview(); }
@@ -764,18 +822,18 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalBox {
-                    padding: 14px;
-                    spacing: 6px;
+                    padding: 16px;
+                    spacing: 8px;
 
                     HorizontalBox {
-                        spacing: 10px;
+                        spacing: 12px;
                         Rectangle {
                             width: 32px;
                             height: 32px;
-                            border-radius: 9px;
-                            background: Theme.dark ? #162234 : #EEF1F5;
+                            border-radius: 8px;
+                            background: Theme.surface-2;
                             border-width: 1px;
-                            border-color: Theme.dark ? #2C3D55 : Theme.border;
+                            border-color: Theme.border;
                             HorizontalBox {
                                 alignment: LayoutAlignment.center;
                                 Image {
@@ -796,7 +854,7 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: "Subtitle sync";
-                                font-size: 0.68rem;
+                                font-size: 0.8125rem;
                                 color: Theme.muted;
                             }
                         }
@@ -829,7 +887,7 @@ export component MainWindow inherits Window {
                     Rectangle { height: 1px; background: Theme.border; }
                     Text {
                         text: "GPL-3.0-or-later";
-                        font-size: 0.68rem;
+                        font-size: 0.8125rem;
                         color: Theme.faint;
                     }
                 }
@@ -853,13 +911,13 @@ export component MainWindow inherits Window {
                             spacing: 3px;
                             Text {
                                 text: root.active-title;
-                                font-size: 1.45rem;
+                                font-size: 1.5rem;
                                 font-weight: 700;
                                 color: Theme.text;
                             }
                             Text {
                                 text: root.active-subtitle;
-                                font-size: 0.82rem;
+                                font-size: 0.8125rem;
                                 color: Theme.muted;
                             }
                         }
@@ -876,12 +934,26 @@ export component MainWindow inherits Window {
                                 if root.flow-state != FlowState.done : Rectangle {
                                     height: root.reference-path == "" ? 148px : 84px;
                                     border-radius: Theme.radius-lg;
-                                    border-width: root.drag-hover ? 2px : 1px;
-                                    border-color: root.drag-hover
+                                    border-width: root.drag-hover || drop-focus.has-focus ? 2px : 1px;
+                                    border-color: root.drag-hover || drop-focus.has-focus
                                         ? Theme.accent
                                         : (root.reference-path == "" ? Theme.border-strong : Theme.border);
                                     background: root.drag-hover ? Theme.accent-soft : Theme.surface;
+                                    accessible-role: button;
+                                    accessible-label: "Drop your video here — or click to browse";
 
+                                    drop-focus := FocusScope {
+                                        width: 100%;
+                                        height: 100%;
+                                        key-pressed(event) => {
+                                            if (!root.is-running && (event.text == Key.Return || event.text == Key.Space)) {
+                                                root.pick-primary-file();
+                                                accept
+                                            } else {
+                                                reject
+                                            }
+                                        }
+                                    }
                                     drop-touch := TouchArea {
                                         enabled: !root.is-running;
                                         mouse-cursor: pointer;
@@ -898,22 +970,23 @@ export component MainWindow inherits Window {
                                                 source: @image-url("assets/icons/film.svg");
                                                 width: 28px;
                                                 height: 28px;
-                                                colorize: Theme.accent;
+                                                colorize: Theme.muted;
                                             }
                                         }
                                         Text {
                                             text: "Drop your video here — or click to browse";
-                                            font-size: 1.02rem;
+                                            font-size: 1rem;
                                             font-weight: 600;
                                             color: Theme.text;
                                             horizontal-alignment: center;
                                         }
                                         Text {
                                             text: "You can drop a video and its subtitle together, or a subtitle on its own.";
-                                            font-size: 0.8rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.muted;
                                             horizontal-alignment: center;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                     }
                                     if root.reference-path != "" : HorizontalBox {
@@ -924,22 +997,22 @@ export component MainWindow inherits Window {
                                             source: @image-url("assets/icons/film.svg");
                                             width: 22px;
                                             height: 22px;
-                                            colorize: Theme.accent;
+                                            colorize: Theme.muted;
                                         }
                                         VerticalBox {
                                             horizontal-stretch: 1;
                                             alignment: LayoutAlignment.center;
-                                            spacing: 1px;
+                                            spacing: 2px;
                                             Text {
                                                 text: root.reference-name;
-                                                font-size: 0.92rem;
+                                                font-size: 0.875rem;
                                                 font-weight: 600;
                                                 color: Theme.text;
                                                 overflow: elide;
                                             }
                                             Text {
                                                 text: "Reference";
-                                                font-size: 0.74rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                             }
                                         }
@@ -962,9 +1035,10 @@ export component MainWindow inherits Window {
 
                                 if root.reference-path != "" && root.subtitle-name == "" && root.flow-state != FlowState.done : Text {
                                     text: "Drop the subtitle you want to fix here, or pick one in Advanced options.";
-                                    font-size: 0.78rem;
+                                    font-size: 0.8125rem;
                                     color: Theme.muted;
                                     wrap: word-wrap;
+                                    line-height-factor: 1.5;
                                 }
 
                                 if root.flow-state != FlowState.done : VerticalBox {
@@ -982,14 +1056,14 @@ export component MainWindow inherits Window {
                                         text: root.reference-path == "" && root.subtitle-path == ""
                                             ? "Add a video and a subtitle to enable syncing."
                                             : "Add both a video and the subtitle to fix to enable syncing.";
-                                        font-size: 0.8rem;
+                                        font-size: 0.8125rem;
                                         color: Theme.muted;
                                     }
                                     if root.flow-state == FlowState.files_ready : Text {
                                         text: root.overwrite-input
                                             ? "The original subtitle will be overwritten"
                                             : "Saved as a new file — your original stays untouched";
-                                        font-size: 0.8rem;
+                                        font-size: 0.8125rem;
                                         color: Theme.muted;
                                     }
                                 }
@@ -998,21 +1072,22 @@ export component MainWindow inherits Window {
                                     height: 136px;
                                     VerticalBox {
                                         padding: 16px;
-                                        spacing: 10px;
+                                        spacing: 12px;
                                         Text {
                                             text: root.status-text == "" ? "Fixing subtitles..." : root.status-text;
-                                            font-size: 0.86rem;
+                                            font-size: 0.875rem;
                                             color: Theme.text;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                         ProgressBar {
                                             value: root.progress;
                                         }
                                         HorizontalBox {
-                                            spacing: 10px;
+                                            spacing: 12px;
                                             Text {
                                                 text: Math.round(root.progress * 100) + "%";
-                                                font-size: 0.78rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 1;
@@ -1030,7 +1105,7 @@ export component MainWindow inherits Window {
                                 if root.flow-state == FlowState.done : Card {
                                     VerticalBox {
                                         padding: 16px;
-                                        spacing: 10px;
+                                        spacing: 12px;
                                         HorizontalBox {
                                             spacing: 8px;
                                             Image {
@@ -1041,7 +1116,7 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: "Subtitles are synced";
-                                                font-size: 0.98rem;
+                                                font-size: 1.0625rem;
                                                 font-weight: 600;
                                                 color: Theme.text;
                                                 vertical-alignment: center;
@@ -1050,17 +1125,19 @@ export component MainWindow inherits Window {
                                         }
                                         if root.last-output != "" : Text {
                                             text: "Saved to " + root.last-output;
-                                            font-size: 0.8rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.muted;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                         Text {
                                             text: root.overwrite-input
                                                 ? "The original subtitle was replaced."
                                                 : "Saved as a new file — your original stays untouched";
-                                            font-size: 0.8rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.muted;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                         Rectangle {
                                             border-radius: Theme.radius-md;
@@ -1070,7 +1147,7 @@ export component MainWindow inherits Window {
                                                 spacing: 4px;
                                                 Text {
                                                     text: "Preview";
-                                                    font-size: 0.72rem;
+                                                    font-size: 0.8125rem;
                                                     font-weight: 600;
                                                     color: Theme.muted;
                                                 }
@@ -1078,21 +1155,23 @@ export component MainWindow inherits Window {
                                                     spacing: 4px;
                                                     Text {
                                                         text: root.preview-timing;
-                                                        font-size: 0.76rem;
+                                                        font-size: 0.8125rem;
                                                         color: Theme.faint;
                                                     }
                                                     Text {
                                                         text: root.preview-text;
-                                                        font-size: 0.9rem;
+                                                        font-size: 1rem;
                                                         color: Theme.text;
                                                         wrap: word-wrap;
+                                                        line-height-factor: 1.5;
                                                     }
                                                 }
                                                 if !root.preview-available : Text {
                                                     text: "Open the saved subtitle to check the first line.";
-                                                    font-size: 0.8rem;
+                                                    font-size: 0.8125rem;
                                                     color: Theme.muted;
                                                     wrap: word-wrap;
+                                                    line-height-factor: 1.5;
                                                 }
                                             }
                                         }
@@ -1117,20 +1196,22 @@ export component MainWindow inherits Window {
                                 if root.flow-state == FlowState.error : Card {
                                     VerticalBox {
                                         padding: 16px;
-                                        spacing: 10px;
+                                        spacing: 12px;
                                         Text {
                                             text: root.error-message == ""
                                                 ? "Could not fix this subtitle. Check the files and try again."
                                                 : root.error-message;
-                                            font-size: 0.88rem;
+                                            font-size: 0.875rem;
                                             color: Theme.danger;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                         Text {
                                             text: "Your original files were not changed.";
-                                            font-size: 0.8rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.muted;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                         HorizontalBox {
                                             spacing: 8px;
@@ -1198,7 +1279,7 @@ export component MainWindow inherits Window {
                                                 spacing: 4px;
                                                 Text {
                                                     text: "Engine";
-                                                    font-size: 0.76rem;
+                                                    font-size: 0.8125rem;
                                                     color: Theme.muted;
                                                 }
                                                 ComboBox {
@@ -1214,7 +1295,7 @@ export component MainWindow inherits Window {
                                                 spacing: 4px;
                                                 Text {
                                                     text: "Subtitle encoding";
-                                                    font-size: 0.76rem;
+                                                    font-size: 0.8125rem;
                                                     color: Theme.muted;
                                                 }
                                                 ComboBox {
@@ -1234,9 +1315,10 @@ export component MainWindow inherits Window {
                                         }
                                         if root.sync-output-hint != "" : Text {
                                             text: root.sync-output-hint;
-                                            font-size: 0.74rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.faint;
                                             wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
 
                                         Rectangle { height: 1px; background: Theme.border; }
@@ -1290,10 +1372,10 @@ export component MainWindow inherits Window {
                                             browse => { root.pick-shift-subtitle(); }
                                         }
                                         VerticalBox {
-                                            spacing: 6px;
+                                            spacing: 8px;
                                             Text {
                                                 text: "Shift by (seconds)";
-                                                font-size: 0.76rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                             }
                                             HorizontalBox {
@@ -1306,7 +1388,7 @@ export component MainWindow inherits Window {
                                                 }
                                                 Text {
                                                     text: "seconds";
-                                                    font-size: 0.8rem;
+                                                    font-size: 0.8125rem;
                                                     color: Theme.muted;
                                                     vertical-alignment: center;
                                                 }
@@ -1325,9 +1407,10 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: "Positive values delay subtitles; negative values make them appear earlier. Millisecond precision is supported (for example 0.125).";
-                                                font-size: 0.76rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.faint;
                                                 wrap: word-wrap;
+                                                line-height-factor: 1.5;
                                             }
                                         }
                                         AppCheckBox {
@@ -1337,10 +1420,10 @@ export component MainWindow inherits Window {
                                             toggled => { root.settings-changed(); }
                                         }
                                         VerticalBox {
-                                            spacing: 6px;
+                                            spacing: 8px;
                                             Text {
                                                 text: "Save shifted subtitle to";
-                                                font-size: 0.76rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                             }
                                             ComboBox {
@@ -1362,7 +1445,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
-                                    spacing: 10px;
+                                    spacing: 12px;
                                     AppButton {
                                         label: root.is-running ? "Shifting..." : "Shift subtitle";
                                         primary: true;
@@ -1379,9 +1462,10 @@ export component MainWindow inherits Window {
                                 }
                                 if root.shift-output-preview != "" : Text {
                                     text: root.shift-output-preview;
-                                    font-size: 0.76rem;
+                                    font-size: 0.8125rem;
                                     color: Theme.muted;
                                     wrap: word-wrap;
+                                    line-height-factor: 1.5;
                                 }
                                 Rectangle { vertical-stretch: 1; background: transparent; }
                             }
@@ -1408,13 +1492,13 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: "Writes a UTF-8 .srt file next to the input subtitle.";
-                                            font-size: 0.76rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.faint;
                                         }
                                     }
                                 }
                                 HorizontalBox {
-                                    spacing: 10px;
+                                    spacing: 12px;
                                     AppButton {
                                         label: root.is-running ? "Converting..." : "Convert to SRT";
                                         primary: true;
@@ -1431,9 +1515,10 @@ export component MainWindow inherits Window {
                                 }
                                 if root.convert-output-preview != "" : Text {
                                     text: root.convert-output-preview;
-                                    font-size: 0.76rem;
+                                    font-size: 0.8125rem;
                                     color: Theme.muted;
                                     wrap: word-wrap;
+                                    line-height-factor: 1.5;
                                 }
                                 Rectangle { vertical-stretch: 1; background: transparent; }
                             }
@@ -1445,11 +1530,11 @@ export component MainWindow inherits Window {
                             VerticalBox {
                                 width: 100%;
                                 padding-right: 4px;
-                                spacing: 10px;
+                                spacing: 12px;
                                 Card {
                                     VerticalBox {
-                                        padding: 14px;
-                                        spacing: 10px;
+                                        padding: 16px;
+                                        spacing: 12px;
                                         PathPicker {
                                             label: "Single folder";
                                             text: root.batch-folder;
@@ -1460,7 +1545,7 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: "Or pair two folders:";
-                                            font-size: 0.76rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.muted;
                                         }
                                         HorizontalBox {
@@ -1508,7 +1593,7 @@ export component MainWindow inherits Window {
                                             Rectangle { horizontal-stretch: 1; background: transparent; }
                                             Text {
                                                 text: root.processed-count + " in history";
-                                                font-size: 0.74rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                                 vertical-alignment: center;
                                             }
@@ -1523,7 +1608,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
-                                    spacing: 10px;
+                                    spacing: 12px;
                                     AppButton {
                                         label: "Load pairs";
                                         enabled: !root.is-running;
@@ -1546,9 +1631,10 @@ export component MainWindow inherits Window {
                                 }
                                 Text {
                                     text: root.batch-summary;
-                                    font-size: 0.78rem;
+                                    font-size: 0.8125rem;
                                     color: Theme.muted;
                                     wrap: word-wrap;
+                                    line-height-factor: 1.5;
                                 }
                                 if root.batch-rows.length == 0 : Rectangle {
                                     height: 110px;
@@ -1562,14 +1648,14 @@ export component MainWindow inherits Window {
                                         Text {
                                             text: "No pairs loaded yet";
                                             horizontal-alignment: center;
-                                            font-size: 0.86rem;
+                                            font-size: 0.875rem;
                                             font-weight: 600;
                                             color: Theme.text;
                                         }
                                         Text {
                                             text: "Pick a folder above, then choose Load pairs.";
                                             horizontal-alignment: center;
-                                            font-size: 0.76rem;
+                                            font-size: 0.8125rem;
                                             color: Theme.muted;
                                         }
                                     }
@@ -1583,7 +1669,7 @@ export component MainWindow inherits Window {
                                     HorizontalBox {
                                         padding-left: 12px;
                                         padding-right: 12px;
-                                        spacing: 10px;
+                                        spacing: 12px;
                                         VerticalBox {
                                             horizontal-stretch: 1;
                                             alignment: LayoutAlignment.center;
@@ -1591,13 +1677,13 @@ export component MainWindow inherits Window {
                                             Text {
                                                 text: row.reference;
                                                 overflow: elide;
-                                                font-size: 0.82rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.text;
                                             }
                                             Text {
                                                 text: row.subtitle;
                                                 overflow: elide;
-                                                font-size: 0.72rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                             }
                                         }
@@ -1612,14 +1698,14 @@ export component MainWindow inherits Window {
                                                     : row.kind == 3 ? Theme.warning
                                                     : row.kind == 4 ? Theme.danger
                                                     : Theme.muted;
-                                                font-size: 0.76rem;
+                                                font-size: 0.8125rem;
                                                 font-weight: 600;
                                             }
                                             Text {
                                                 text: row.detail;
                                                 horizontal-alignment: right;
                                                 overflow: elide;
-                                                font-size: 0.68rem;
+                                                font-size: 0.8125rem;
                                                 color: Theme.muted;
                                             }
                                         }
@@ -1632,9 +1718,10 @@ export component MainWindow inherits Window {
                         // Power-tab feedback stays inline; the main flow uses its state machine.
                         if root.active-tab != 0 && root.status-text != "" : Text {
                             text: root.status-text;
-                            font-size: 0.78rem;
+                            font-size: 0.8125rem;
                             color: root.status-color;
                             wrap: word-wrap;
+                            line-height-factor: 1.5;
                         }
                     }
                 }
@@ -1665,16 +1752,16 @@ export component MainWindow inherits Window {
                     padding: 20px;
                     spacing: 12px;
                     HorizontalBox {
-                        spacing: 10px;
+                        spacing: 12px;
                         Image {
                             source: @image-url("assets/icons/settings.svg");
                             width: 20px;
                             height: 20px;
-                            colorize: Theme.accent;
+                            colorize: Theme.muted;
                         }
                         Text {
                             text: "Settings";
-                            font-size: 1.15rem;
+                            font-size: 1.375rem;
                             font-weight: 700;
                             color: Theme.text;
                             vertical-alignment: center;
@@ -1691,11 +1778,11 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                         VerticalBox {
                             width: 100%;
-                            spacing: 10px;
+                            spacing: 12px;
 
                             GroupLabel { text: "Appearance"; }
                             HorizontalBox {
-                                spacing: 14px;
+                                spacing: 16px;
                                 FormLabel { text: "Theme"; width: 210px; }
                                 ComboBox {
                                     height: 36px;
@@ -1708,7 +1795,7 @@ export component MainWindow inherits Window {
 
                             GroupLabel { text: "Syncing"; }
                             HorizontalBox {
-                                spacing: 14px;
+                                spacing: 16px;
                                 FormLabel { text: "Sync engine"; width: 210px; }
                                 ComboBox {
                                     height: 36px;
@@ -1720,7 +1807,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             HorizontalBox {
-                                spacing: 14px;
+                                spacing: 16px;
                                 FormLabel { text: "Save synced subtitle to"; width: 210px; }
                                 ComboBox {
                                     height: 36px;
@@ -1732,7 +1819,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.save-mode == "Destination folder" : HorizontalBox {
-                                spacing: 14px;
+                                spacing: 16px;
                                 FormLabel { text: "Destination folder"; width: 210px; }
                                 LineEdit {
                                     placeholder-text: "Choose or paste a folder";
@@ -1749,7 +1836,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             HorizontalBox {
-                                spacing: 14px;
+                                spacing: 16px;
                                 FormLabel { text: "Encoding for saved files"; width: 210px; }
                                 ComboBox {
                                     height: 36px;
@@ -1788,7 +1875,7 @@ export component MainWindow inherits Window {
                             }
 
                             if root.show-advanced : VerticalBox {
-                                spacing: 10px;
+                                spacing: 12px;
                                 Rectangle { height: 1px; background: Theme.border; }
                                 GroupLabel { text: "Advanced"; }
                                 AppCheckBox {
@@ -1798,7 +1885,7 @@ export component MainWindow inherits Window {
                                     toggled => { root.settings-changed(); }
                                 }
                                 HorizontalBox {
-                                    spacing: 14px;
+                                    spacing: 16px;
                                     FormLabel { text: "Subtitle language (optional)"; width: 210px; }
                                     LineEdit {
                                         placeholder-text: "e.g. tr, en (blank = auto)";
@@ -1809,7 +1896,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
-                                    spacing: 14px;
+                                    spacing: 16px;
                                     FormLabel { text: "Force input encoding"; width: 210px; }
                                     LineEdit {
                                         placeholder-text: "e.g. windows-1252, windows-1254 (blank = auto)";
@@ -1820,7 +1907,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
-                                    spacing: 14px;
+                                    spacing: 16px;
                                     FormLabel { text: "Add to filename"; width: 210px; }
                                     LineEdit {
                                         placeholder-text: "Optional suffix, e.g. _synced";
@@ -1837,7 +1924,7 @@ export component MainWindow inherits Window {
                                     toggled => { root.settings-changed(); }
                                 }
                                 HorizontalBox {
-                                    spacing: 14px;
+                                    spacing: 16px;
                                     FormLabel { text: "Extra alass options"; width: 210px; }
                                     LineEdit {
                                         placeholder-text: "Advanced CLI flags for alass";
@@ -1848,7 +1935,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
-                                    spacing: 14px;
+                                    spacing: 16px;
                                     FormLabel { text: "Extra ffsubsync options"; width: 210px; }
                                     LineEdit {
                                         placeholder-text: "Advanced CLI flags for ffsubsync";
@@ -1927,17 +2014,17 @@ export component MainWindow inherits Window {
                 TouchArea { clicked => { } }
 
                 VerticalBox {
-                    padding: 22px;
+                    padding: 24px;
                     spacing: 12px;
                     HorizontalBox {
                         spacing: 12px;
                         Rectangle {
                             width: 56px;
                             height: 56px;
-                            border-radius: 15px;
-                            background: Theme.dark ? #162234 : #EEF1F5;
+                            border-radius: 12px;
+                            background: Theme.surface-2;
                             border-width: 1px;
-                            border-color: Theme.dark ? #2C3D55 : Theme.border;
+                            border-color: Theme.border;
                             HorizontalBox {
                                 alignment: LayoutAlignment.center;
                                 Image {
@@ -1953,13 +2040,13 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
                             Text {
                                 text: "SubSync";
-                                font-size: 1.3rem;
+                                font-size: 1.375rem;
                                 font-weight: 700;
                                 color: Theme.text;
                             }
                             Text {
                                 text: "Version " + root.version-text;
-                                font-size: 0.78rem;
+                                font-size: 0.8125rem;
                                 color: Theme.muted;
                             }
                         }
@@ -1972,9 +2059,10 @@ export component MainWindow inherits Window {
 
                     Text {
                         text: "A focused, native subtitle synchronization tool for Windows. Pure Rust, no Python or Qt runtime.";
-                        font-size: 0.84rem;
+                        font-size: 0.8125rem;
                         color: Theme.muted;
                         wrap: word-wrap;
+                        line-height-factor: 1.5;
                     }
                     Rectangle {
                         border-radius: Theme.radius-md;
@@ -1984,29 +2072,33 @@ export component MainWindow inherits Window {
                             spacing: 5px;
                             Text {
                                 text: "License: GPL-3.0-or-later";
-                                font-size: 0.8rem;
+                                font-size: 0.8125rem;
                                 font-weight: 600;
                                 color: Theme.text;
                             }
                             Text {
                                 text: "Derived from AutoSubSync by Deniz Safak (GPL-3.0-or-later). See NOTICE and THIRD_PARTY_LICENSES for attribution and third-party licenses.";
-                                font-size: 0.76rem;
+                                font-size: 0.8125rem;
                                 color: Theme.muted;
                                 wrap: word-wrap;
+                                line-height-factor: 1.5;
                             }
                         }
                     }
                     Text {
                         text: root.repo-url;
-                        font-size: 0.78rem;
-                        color: Theme.accent;
+                        font-size: 0.875rem;
+                        font-weight: 500;
+                        color: Theme.text;
                         wrap: word-wrap;
+                        line-height-factor: 1.5;
                     }
                     Text {
                         text: "Updates use the stable GitHub release, verify its SHA-256 checksum, then run the bundled installer. Installation is always started explicitly.";
-                        font-size: 0.76rem;
+                        font-size: 0.8125rem;
                         color: Theme.faint;
                         wrap: word-wrap;
+                        line-height-factor: 1.5;
                     }
                     HorizontalBox {
                         spacing: 8px;
@@ -2029,9 +2121,10 @@ export component MainWindow inherits Window {
                     }
                     if root.update-status != "" : Text {
                         text: root.update-status;
-                        font-size: 0.78rem;
+                        font-size: 0.8125rem;
                         color: Theme.muted;
                         wrap: word-wrap;
+                        line-height-factor: 1.5;
                     }
                     Rectangle { vertical-stretch: 1; background: transparent; }
                     HorizontalBox {
@@ -2075,10 +2168,10 @@ export component MainWindow inherits Window {
                     padding: 20px;
                     spacing: 12px;
                     HorizontalBox {
-                        spacing: 10px;
+                        spacing: 12px;
                         Text {
                             text: "Session log";
-                            font-size: 1.15rem;
+                            font-size: 1.375rem;
                             font-weight: 700;
                             color: Theme.text;
                             vertical-alignment: center;
@@ -2107,9 +2200,10 @@ export component MainWindow inherits Window {
                                 padding: 12px;
                                 Text {
                                     text: root.log-text == "" ? "No log entries yet." : root.log-text;
-                                    font-size: 0.78rem;
+                                    font-size: 0.8125rem;
                                     color: root.log-text == "" ? Theme.muted : Theme.text;
                                     wrap: word-wrap;
+                                    line-height-factor: 1.5;
                                 }
                             }
                         }
