@@ -31,6 +31,17 @@ export struct BatchRow {
     kind: int,
 }
 
+export struct RecentRow {
+    name: string,
+    detail: string,
+}
+
+export struct EmbeddedRow {
+    label: string,
+    detail: string,
+    extractable: bool,
+}
+
 // Single source of truth for color, radius, typography, and motion tokens.
 // Components read Theme.* so light/dark switching is instant and consistent.
 export global Theme {
@@ -85,7 +96,8 @@ component AppButton inherits Rectangle {
 
     horizontal-stretch: 0;
     height: root.compact ? 32px : 48px;
-    min-width: root.compact ? 64px : 88px;
+    preferred-width: label-row.preferred-width;
+    min-width: max(root.compact ? 64px : 88px, label-row.preferred-width);
     background: transparent;
     opacity: root.enabled ? 1.0 : 0.55;
 
@@ -119,7 +131,7 @@ component AppButton inherits Rectangle {
             easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
 
-        HorizontalBox {
+        label-row := HorizontalBox {
             padding-left: 16px;
             padding-right: 16px;
             spacing: 8px;
@@ -363,6 +375,7 @@ component AppCheckBox inherits Rectangle {
     callback toggled();
 
     height: 28px;
+    preferred-width: check-row.preferred-width;
     background: transparent;
     border-radius: Theme.radius-sm;
     border-width: key-check.has-focus ? 2px : 0px;
@@ -371,11 +384,15 @@ component AppCheckBox inherits Rectangle {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
 
-    HorizontalBox {
-        spacing: 0px;
+    check-row := HorizontalBox {
+        spacing: 10px;
         padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 0px;
+        padding-bottom: 0px;
         VerticalBox {
             width: 18px;
+            padding: 0px;
             alignment: LayoutAlignment.center;
             Rectangle {
                 width: 18px;
@@ -403,7 +420,6 @@ component AppCheckBox inherits Rectangle {
                 }
             }
         }
-        Rectangle { width: 8px; background: transparent; }
         Text {
             text: root.text;
             height: 28px;
@@ -593,6 +609,7 @@ export component MainWindow inherits Window {
     in-out property <bool> show-about: false;
     in-out property <bool> show-log: false;
     in-out property <string> update-status: "";
+    in-out property <string> update-notes: "";
     in-out property <bool> pin-on-top: false;
     in-out property <string> theme-mode: "Follows system";
     in-out property <bool> check-updates-startup: true;
@@ -618,10 +635,40 @@ export component MainWindow inherits Window {
     in-out property <string> sync-output-hint: "";
     in-out property <bool> overwrite-input: false;
 
-    // Done-state preview of the first synced line
+    // Done-state verify preview of the first synced line
     in-out property <bool> preview-available: false;
     in-out property <string> preview-timing: "";
     in-out property <string> preview-text: "";
+    in-out property <bool> preview-image-available: false;
+    in-out property <image> preview-image;
+    in-out property <string> verify-status: "";
+    in-out property <string> drift-preset: "23.976 → 25 fps";
+    in-out property <string> drift-status: "";
+    property <[string]> drift-preset-model: [
+        "23.976 → 25 fps",
+        "25 → 23.976 fps",
+        "23.976 → 24 fps",
+        "24 → 23.976 fps",
+        "24 → 25 fps",
+        "25 → 24 fps",
+        "29.97 → 23.976 fps",
+    ];
+
+    // Recents on the empty home screen
+    in-out property <[RecentRow]> recent-rows;
+
+    // Silent pre-flight scan / Review & fix panel
+    in-out property <bool> scan-visible: false;
+    in-out property <bool> scan-warning: false;
+    in-out property <string> scan-detail: "";
+    in-out property <string> scan-status: "";
+    in-out property <bool> can-fix-issues: false;
+    in-out property <bool> can-normalize: false;
+    in-out property <bool> can-undo: false;
+
+    // Embedded subtitle extraction
+    in-out property <string> embedded-summary: "";
+    in-out property <[EmbeddedRow]> embedded-rows;
 
     // Shift tab
     in-out property <string> shift-subtitle-path: "";
@@ -638,6 +685,8 @@ export component MainWindow inherits Window {
     in-out property <string> batch-subtitle-dir: "";
     in-out property <string> batch-output-dir: "";
     in-out property <bool> batch-recursive: false;
+    in-out property <bool> batch-repair: false;
+    in-out property <bool> batch-strip-hi: false;
     in-out property <string> batch-summary: "Choose a folder or matching video/subtitle folders, then load pairs.";
     in-out property <string> processed-count: "0";
     in-out property <[BatchRow]> batch-rows;
@@ -714,6 +763,14 @@ export component MainWindow inherits Window {
     callback reset-sync();
     callback nudge-shift(float);
     callback refresh-preview();
+    callback open-recent(int);
+    callback apply-fixes();
+    callback normalize-encoding();
+    callback undo-fixes();
+    callback nudge-verify(float);
+    callback fix-drift();
+    callback probe-embedded();
+    callback extract-embedded(int, bool);
     callback minimize-window();
     callback toggle-maximize-window();
     callback close-window();
@@ -927,7 +984,7 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             VerticalBox {
                                 width: 100%;
-                                padding-right: 4px;
+                                padding-right: 14px;
                                 spacing: 12px;
 
                                 // Primary drop zone
@@ -1025,12 +1082,127 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                                if root.flow-state == FlowState.empty && root.reference-path == "" && root.recent-rows.length > 0 : Card {
+                                    VerticalBox {
+                                        padding: 14px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "Recent files";
+                                            font-size: 0.8125rem;
+                                            font-weight: 600;
+                                            color: Theme.muted;
+                                        }
+                                        for row[idx] in root.recent-rows : Rectangle {
+                                            height: 44px;
+                                            border-radius: Theme.radius-md;
+                                            border-width: recent-key.has-focus ? 2px : 0px;
+                                            border-color: Theme.accent;
+                                            background: recent-touch.pressed ? Theme.surface-3
+                                                : recent-touch.has-hover ? Theme.surface-3
+                                                : Theme.surface-2;
+                                            animate background { duration: Theme.motion-fast; }
+                                            accessible-role: button;
+                                            accessible-label: row.name;
+                                            HorizontalBox {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+                                                spacing: 8px;
+                                                VerticalBox {
+                                                    horizontal-stretch: 1;
+                                                    alignment: LayoutAlignment.center;
+                                                    spacing: 1px;
+                                                    Text {
+                                                        text: row.name;
+                                                        font-size: 0.8125rem;
+                                                        font-weight: 600;
+                                                        color: Theme.text;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: row.detail;
+                                                        font-size: 0.8125rem;
+                                                        color: Theme.muted;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                            recent-key := FocusScope {
+                                                width: 100%;
+                                                height: 100%;
+                                                key-pressed(event) => {
+                                                    if (!root.is-running && (event.text == Key.Return || event.text == Key.Space)) {
+                                                        root.open-recent(idx);
+                                                        accept
+                                                    } else {
+                                                        reject
+                                                    }
+                                                }
+                                            }
+                                            recent-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                enabled: !root.is-running;
+                                                clicked => { root.open-recent(idx); }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if root.subtitle-name != "" && root.flow-state != FlowState.done : FileChip {
                                     prefix: root.subtitle-found-auto ? "Found: " : "Subtitle: ";
                                     name: root.subtitle-name;
                                     suffix: root.subtitle-found-auto ? " — not the right file?" : "";
                                     enabled: !root.is-running;
                                     change => { root.pick-subtitle(); }
+                                }
+
+                                if root.scan-visible && root.flow-state != FlowState.done : Card {
+                                    VerticalBox {
+                                        padding: 14px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "Review & fix";
+                                            font-size: 0.875rem;
+                                            font-weight: 600;
+                                            color: root.scan-warning ? Theme.warning : Theme.success;
+                                        }
+                                        Text {
+                                            text: root.scan-detail;
+                                            font-size: 0.8125rem;
+                                            color: Theme.text;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            if root.can-fix-issues : AppButton {
+                                                label: "Fix issues";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.apply-fixes(); }
+                                            }
+                                            if root.can-normalize : AppButton {
+                                                label: "Normalize encoding";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.normalize-encoding(); }
+                                            }
+                                            if root.can-undo : AppButton {
+                                                label: "Undo";
+                                                compact: true;
+                                                ghost: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.undo-fixes(); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        }
+                                        if root.scan-status != "" : Text {
+                                            text: root.scan-status;
+                                            font-size: 0.8125rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
+                                    }
                                 }
 
                                 if root.reference-path != "" && root.subtitle-name == "" && root.flow-state != FlowState.done : Text {
@@ -1104,8 +1276,8 @@ export component MainWindow inherits Window {
 
                                 if root.flow-state == FlowState.done : Card {
                                     VerticalBox {
-                                        padding: 16px;
-                                        spacing: 12px;
+                                        padding: 14px;
+                                        spacing: 8px;
                                         HorizontalBox {
                                             spacing: 8px;
                                             Image {
@@ -1139,7 +1311,41 @@ export component MainWindow inherits Window {
                                             wrap: word-wrap;
                                             line-height-factor: 1.5;
                                         }
-                                        Rectangle {
+                                        if root.preview-image-available : Rectangle {
+                                            height: 176px;
+                                            border-radius: Theme.radius-md;
+                                            clip: true;
+                                            background: #000000;
+                                            Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: root.preview-image;
+                                                image-fit: cover;
+                                            }
+                                            Rectangle {
+                                                y: parent.height - self.height;
+                                                width: 100%;
+                                                background: #000000B3;
+                                                VerticalBox {
+                                                    padding: 10px;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: root.preview-timing;
+                                                        font-size: 0.8125rem;
+                                                        color: #FFFFFFD9;
+                                                    }
+                                                    Text {
+                                                        text: root.preview-text;
+                                                        font-size: 1rem;
+                                                        font-weight: 600;
+                                                        color: #FFFFFF;
+                                                        wrap: word-wrap;
+                                                        line-height-factor: 1.5;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !root.preview-image-available : Rectangle {
                                             border-radius: Theme.radius-md;
                                             background: Theme.surface-2;
                                             VerticalBox {
@@ -1175,15 +1381,79 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
+                                        if root.preview-available : HorizontalBox {
+                                            spacing: 8px;
+                                            Text {
+                                                text: "Timing slightly off? Nudge the saved subtitle by half a second.";
+                                                font-size: 0.8125rem;
+                                                color: Theme.muted;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                wrap: word-wrap;
+                                                line-height-factor: 1.5;
+                                            }
+                                            AppButton {
+                                                label: "-0.5s";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.nudge-verify(-0.5); }
+                                            }
+                                            AppButton {
+                                                label: "+0.5s";
+                                                compact: true;
+                                                enabled: !root.is-running;
+                                                clicked => { root.nudge-verify(0.5); }
+                                            }
+                                        }
+                                        if root.verify-status != "" : Text {
+                                            text: root.verify-status;
+                                            font-size: 0.8125rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
+                                        Rectangle { height: 1px; background: Theme.border; }
+                                        Text {
+                                            text: "Drifts further out of sync over time? Fix a frame-rate mismatch.";
+                                            font-size: 0.8125rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            ComboBox {
+                                                height: 36px;
+                                                horizontal-stretch: 1;
+                                                model: root.drift-preset-model;
+                                                current-value <=> root.drift-preset;
+                                                enabled: !root.is-running;
+                                            }
+                                            AppButton {
+                                                label: "Fix drift";
+                                                compact: true;
+                                                enabled: !root.is-running && root.last-output != "";
+                                                clicked => { root.fix-drift(); }
+                                            }
+                                        }
+                                        if root.drift-status != "" : Text {
+                                            text: root.drift-status;
+                                            font-size: 0.8125rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
                                         HorizontalBox {
                                             spacing: 8px;
                                             AppButton {
                                                 label: "Open folder";
+                                                compact: true;
                                                 enabled: root.last-output != "";
                                                 clicked => { root.open-output-folder(); }
                                             }
                                             AppButton {
                                                 label: "Fix another file";
+                                                compact: true;
                                                 ghost: true;
                                                 enabled: !root.is-running;
                                                 clicked => { root.reset-sync(); }
@@ -1323,6 +1593,86 @@ export component MainWindow inherits Window {
 
                                         Rectangle { height: 1px; background: Theme.border; }
 
+                                        GroupLabel { text: "Embedded subtitles"; }
+                                        Text {
+                                            text: "Extract a text subtitle track from the selected video and use it as the subtitle to fix, or as a reference.";
+                                            font-size: 0.8125rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            AppButton {
+                                                label: "Scan video for subtitles";
+                                                compact: true;
+                                                enabled: !root.is-running && root.reference-path != "";
+                                                clicked => { root.probe-embedded(); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        }
+                                        if root.embedded-summary != "" : Text {
+                                            text: root.embedded-summary;
+                                            font-size: 0.8125rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
+                                        }
+                                        for row[idx] in root.embedded-rows : Rectangle {
+                                            height: 52px;
+                                            border-radius: Theme.radius-md;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            background: Theme.surface;
+                                            HorizontalBox {
+                                                padding-left: 12px;
+                                                padding-right: 8px;
+                                                spacing: 8px;
+                                                VerticalBox {
+                                                    horizontal-stretch: 1;
+                                                    alignment: LayoutAlignment.center;
+                                                    spacing: 1px;
+                                                    Text {
+                                                        text: row.label;
+                                                        font-size: 0.8125rem;
+                                                        font-weight: 600;
+                                                        color: Theme.text;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: row.detail;
+                                                        font-size: 0.8125rem;
+                                                        color: Theme.muted;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                                if row.extractable : HorizontalBox {
+                                                    spacing: 6px;
+                                                    AppButton {
+                                                        label: "Use as subtitle";
+                                                        compact: true;
+                                                        enabled: !root.is-running;
+                                                        clicked => { root.extract-embedded(idx, false); }
+                                                    }
+                                                    AppButton {
+                                                        label: "As reference";
+                                                        compact: true;
+                                                        ghost: true;
+                                                        enabled: !root.is-running;
+                                                        clicked => { root.extract-embedded(idx, true); }
+                                                    }
+                                                }
+                                                if !row.extractable : Text {
+                                                    text: "Needs OCR — not supported";
+                                                    font-size: 0.8125rem;
+                                                    color: Theme.warning;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle { height: 1px; background: Theme.border; }
+
                                         GroupLabel { text: "Other tools"; }
                                         HorizontalBox {
                                             spacing: 8px;
@@ -1357,7 +1707,7 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             VerticalBox {
                                 width: 100%;
-                                padding-right: 4px;
+                                padding-right: 14px;
                                 spacing: 12px;
                                 Card {
                                     VerticalBox {
@@ -1476,7 +1826,7 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             VerticalBox {
                                 width: 100%;
-                                padding-right: 4px;
+                                padding-right: 14px;
                                 spacing: 12px;
                                 Card {
                                     VerticalBox {
@@ -1529,7 +1879,7 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             VerticalBox {
                                 width: 100%;
-                                padding-right: 4px;
+                                padding-right: 14px;
                                 spacing: 12px;
                                 Card {
                                     VerticalBox {
@@ -1604,6 +1954,20 @@ export component MainWindow inherits Window {
                                                 enabled: !root.is-running;
                                                 clicked => { root.clear-processed(); }
                                             }
+                                        }
+                                        HorizontalBox {
+                                            spacing: 16px;
+                                            AppCheckBox {
+                                                text: "Repair overlaps, short cues, and fast reading after sync";
+                                                checked <=> root.batch-repair;
+                                                enabled: !root.is-running;
+                                            }
+                                            AppCheckBox {
+                                                text: "Strip hearing-impaired [tags]";
+                                                checked <=> root.batch-strip-hi;
+                                                enabled: !root.is-running;
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
                                         }
                                     }
                                 }
@@ -2006,7 +2370,7 @@ export component MainWindow inherits Window {
                 x: (keys.width - self.width) / 2;
                 y: (keys.height - self.height) / 2;
                 width: min(580px, keys.width - 32px);
-                height: min(560px, keys.height - 32px);
+                height: min(root.update-notes != "" ? 696px : 560px, keys.height - 24px);
                 border-radius: Theme.radius-lg;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -2014,8 +2378,8 @@ export component MainWindow inherits Window {
                 TouchArea { clicked => { } }
 
                 VerticalBox {
-                    padding: 24px;
-                    spacing: 12px;
+                    padding: 20px;
+                    spacing: 10px;
                     HorizontalBox {
                         spacing: 12px;
                         Rectangle {
@@ -2125,6 +2489,34 @@ export component MainWindow inherits Window {
                         color: Theme.muted;
                         wrap: word-wrap;
                         line-height-factor: 1.5;
+                    }
+                    if root.update-notes != "" : Rectangle {
+                        height: 112px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface-2;
+                        VerticalBox {
+                            padding: 10px;
+                            spacing: 4px;
+                            Text {
+                                text: "What's new";
+                                font-size: 0.8125rem;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalBox {
+                                    width: 100%;
+                                    Text {
+                                        text: root.update-notes;
+                                        font-size: 0.8125rem;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
+                                        line-height-factor: 1.5;
+                                    }
+                                }
+                            }
+                        }
                     }
                     Rectangle { vertical-stretch: 1; background: transparent; }
                     HorizontalBox {

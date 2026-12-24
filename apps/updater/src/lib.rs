@@ -57,6 +57,8 @@ pub struct ReleaseInfo {
     #[serde(default)]
     pub prerelease: bool,
     #[serde(default)]
+    pub body: String,
+    #[serde(default)]
     pub assets: Vec<ReleaseAsset>,
 }
 
@@ -491,6 +493,7 @@ mod tests {
             tag: "v0.2.0-rc.1".into(),
             draft: false,
             prerelease: false,
+            body: String::new(),
             assets: Vec::new(),
         };
         assert!(matches!(
@@ -501,6 +504,7 @@ mod tests {
             tag: "v0.2.0".into(),
             draft: true,
             prerelease: false,
+            body: String::new(),
             assets: Vec::new(),
         };
         assert!(matches!(
@@ -511,6 +515,7 @@ mod tests {
             tag: "v0.2.0".into(),
             draft: false,
             prerelease: false,
+            body: String::new(),
             assets: Vec::new(),
         };
         assert!(validate_stable_release(&stable).is_ok());
@@ -599,6 +604,7 @@ mod tests {
             tag: "v0.2.0".into(),
             draft: false,
             prerelease: false,
+            body: String::new(),
             assets: vec![
                 ReleaseAsset {
                     name: "SubSync-0.2.0-windows-x64-setup.exe".into(),

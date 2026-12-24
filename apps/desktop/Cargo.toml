@@ -14,6 +14,7 @@ subsync-core.workspace = true
 subsync-config.workspace = true
 subsync-engines.workspace = true
 subsync-jobs.workspace = true
+subsync-media.workspace = true
 subsync-platform.workspace = true
 subsync-subtitle.workspace = true
 subsync-synchronization.workspace = true

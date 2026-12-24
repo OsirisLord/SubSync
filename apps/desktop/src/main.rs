@@ -22,21 +22,28 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
-use subsync_config::{AppConfig, DedupStore};
+use subsync_config::{AppConfig, DedupStore, RecentItem};
 use subsync_core::{
     EngineId, PartialFileHash, ProgressEvent, SaveMode, SubtitleFormat, SyncStatus,
-    compute_partial_hash, is_subtitle_file, pair_folder, pair_folders,
+    compute_partial_hash, is_image_subtitle_file, is_subtitle_file, pair_folder, pair_folders,
+    pick_unique_path,
 };
 use subsync_jobs::{
-    JobError, SyncJobOptions, TextJobOptions, convert_file, execute_sync, manual_shift_output_path,
-    shift_file,
+    JobError, SyncJobOptions, TextJobOptions, convert_file, execute_sync, image_subtitle_message,
+    manual_shift_output_path, normalize_encoding_file, repair_subtitle_in_place, retime_file,
+    shift_file, text_subtitle_format,
+};
+use subsync_media::{
+    EmbeddedSubtitleStream, extract_subtitle_stream, probe_subtitles, select_subtitle_stream,
 };
 use subsync_subtitle::convert::parse_cues;
-use subsync_subtitle::encoding::decode_bytes;
+use subsync_subtitle::encoding::{decode_bytes, normalize_bytes};
+use subsync_subtitle::repair::{RepairOptions, RepairReport, scan_cues};
+use subsync_subtitle::retime::fps_factor;
 use subsync_subtitle::shift::format_hms_ms;
-use ui::{BatchRow, FlowState, MainWindow, StatusKind};
+use ui::{BatchRow, EmbeddedRow, FlowState, MainWindow, RecentRow, StatusKind};
 
 /// Output filename suffix used by the safe one-click default.
 const SAFE_SYNC_SUFFIX: &str = ".synced";
@@ -50,12 +57,12 @@ const REFERENCE_FILTERS: &[&str] = &[
     "ttml", "sbv",
 ];
 const SUBTITLE_FILTERS: &[&str] = &[
-    "srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx",
+    "srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx", "sup",
 ];
 const PRIMARY_FILTERS: &[&str] = &[
     "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "ogv",
     "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "srt", "ass", "vtt", "sub", "ssa",
-    "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx",
+    "ttml", "dfxp", "sbv", "smi", "itt", "stl", "idx", "sup",
 ];
 /// Sidecar subtitle files auto-detected for a video with the same base name.
 const SIDECAR_SUBTITLE_EXTS: [&str; 3] = ["srt", "ass", "vtt"];
@@ -65,16 +72,42 @@ const SIDECAR_MEDIA_EXTS: [&str; 21] = [
     "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma",
 ];
 
-/// UI-thread state shared by the Slint callbacks.
+/// Snapshot captured before an in-place Review & fix action so it can be undone.
+struct UndoSnapshot {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+/// Tracks the original synced output and accumulated verify nudge offset.
+/// Storing `base_bytes` keeps repeated nudges anchored to the original synced
+/// subtitle instead of compounding prior shifts.
+#[derive(Default)]
+struct VerifyState {
+    base_output: Option<PathBuf>,
+    base_bytes: Vec<u8>,
+    offset_ms: i64,
+}
+
+/// UI-thread state shared by the Slint callbacks. Mutex-wrapped fields are
+/// locked only for short reads/writes and may be cloned into worker closures.
 struct UiState {
-    config: RefCell<AppConfig>,
+    config: Arc<Mutex<AppConfig>>,
     config_path: Option<PathBuf>,
+    undo: Arc<Mutex<Option<UndoSnapshot>>>,
+    verify: Arc<Mutex<VerifyState>>,
+    embedded: Arc<Mutex<Vec<EmbeddedSubtitleStream>>>,
+}
+
+fn lock_state<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl UiState {
     fn save_if_enabled(&self) {
         if let Some(path) = self.config_path.as_deref()
-            && let Err(err) = self.config.borrow().save_to(path)
+            && let Err(err) = lock_state(&self.config).save_to(path)
         {
             eprintln!("warning: failed to save config: {err}");
         }
@@ -150,7 +183,7 @@ fn load_form(win: &MainWindow, cfg: &AppConfig) {
 
 fn apply_ui_settings(win: &MainWindow, state: &UiState, force_save: bool) {
     let form = read_form(win);
-    let mut cfg = state.config.borrow_mut();
+    let mut cfg = lock_state(&state.config);
     let old_remember = cfg.remember_changes;
     form.apply_to_config(&mut cfg);
     // `remember_changes` itself always persists when toggled (legacy parity).
@@ -222,7 +255,7 @@ fn format_shift_human(offset_ms: i64) -> String {
 /// By default the original subtitle is never modified: the synced copy is
 /// written next to it as `<name>.synced.<ext>`. Overwriting is only allowed
 /// when the user explicitly opts in from Advanced settings.
-fn sync_job_options(overwrite_input: bool) -> SyncJobOptions {
+fn sync_job_options(cfg: &AppConfig, overwrite_input: bool) -> SyncJobOptions {
     if overwrite_input {
         SyncJobOptions {
             save_mode: Some(SaveMode::OverwriteInput),
@@ -231,11 +264,29 @@ fn sync_job_options(overwrite_input: bool) -> SyncJobOptions {
             ..Default::default()
         }
     } else {
-        SyncJobOptions {
-            save_mode: Some(SaveMode::SameFolder),
-            suffix: Some(SAFE_SYNC_SUFFIX.to_string()),
-            add_tool_prefix: Some(false),
-            ..Default::default()
+        let destination = (cfg.save_mode == SaveMode::DestinationFolder)
+            .then(|| {
+                cfg.destination_folder
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .map(str::to_string)
+            })
+            .flatten();
+        match destination {
+            Some(folder) => SyncJobOptions {
+                save_mode: Some(SaveMode::DestinationFolder),
+                destination_folder: Some(folder),
+                suffix: Some(SAFE_SYNC_SUFFIX.to_string()),
+                add_tool_prefix: Some(false),
+                ..Default::default()
+            },
+            None => SyncJobOptions {
+                save_mode: Some(SaveMode::SameFolder),
+                suffix: Some(SAFE_SYNC_SUFFIX.to_string()),
+                add_tool_prefix: Some(false),
+                ..Default::default()
+            },
         }
     }
 }
@@ -281,7 +332,7 @@ fn refresh_sync_flow(win: &MainWindow) {
 }
 
 fn refresh_preview(win: &MainWindow, state: &UiState) {
-    let cfg = state.config.borrow().clone();
+    let cfg = lock_state(&state.config).clone();
     win.set_sync_output_hint(sync_output_hint(&cfg).into());
 
     let shift_path = win.get_shift_subtitle_path().trim().to_string();
@@ -433,6 +484,10 @@ fn clear_preview(win: &MainWindow) {
     win.set_preview_available(false);
     win.set_preview_timing("".into());
     win.set_preview_text("".into());
+    win.set_preview_image_available(false);
+    win.set_preview_image(slint::Image::default());
+    win.set_verify_status("".into());
+    win.set_drift_status("".into());
     win.set_last_output("".into());
 }
 
@@ -572,7 +627,7 @@ fn display_name(path: &str) -> SharedString {
 }
 
 fn dialog_start_dir(state: &UiState) -> Option<PathBuf> {
-    let cfg = state.config.borrow();
+    let cfg = lock_state(&state.config);
     cfg.last_used_dir
         .as_deref()
         .map(PathBuf::from)
@@ -584,7 +639,7 @@ fn remember_last_dir(state: &UiState, file: &Path) {
         return;
     };
     let remember = {
-        let mut cfg = state.config.borrow_mut();
+        let mut cfg = lock_state(&state.config);
         cfg.last_used_dir = Some(parent.to_string_lossy().into_owned());
         cfg.remember_changes
     };
@@ -610,8 +665,14 @@ fn mark_reference(
     }
 }
 
-/// Read the first cue of a saved subtitle for the done-state preview.
-fn load_subtitle_preview(path: &Path) -> Option<(String, String)> {
+struct FirstCue {
+    start_ms: i64,
+    timing: String,
+    text: String,
+}
+
+/// Read the first cue of a subtitle for the done-state verify preview.
+fn load_first_cue(path: &Path) -> Option<FirstCue> {
     let bytes = std::fs::read(path).ok()?;
     let (text, _encoding) = decode_bytes(&bytes, None, None).ok()?;
     let format = SubtitleFormat::from_path(path)?;
@@ -639,7 +700,329 @@ fn load_subtitle_preview(path: &Path) -> Option<(String, String)> {
         format_hms_ms(first.start_ms, ','),
         format_hms_ms(first.end_ms, ',')
     );
-    Some((timing, preview))
+    Some(FirstCue {
+        start_ms: first.start_ms,
+        timing,
+        text: preview,
+    })
+}
+
+struct DriftResult {
+    output_path: PathBuf,
+    base_bytes: Vec<u8>,
+    cue: Option<FirstCue>,
+    frame: Option<PathBuf>,
+}
+
+fn is_video_reference(path: &Path) -> bool {
+    const VIDEO_EXTS: &[&str] = &[
+        "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "ogv",
+    ];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            VIDEO_EXTS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+/// Extract a frame from a video reference at `time_ms` for the verify preview.
+fn extract_verify_frame(reference: &Path, time_ms: i64, out_path: &Path) -> bool {
+    if !is_video_reference(reference) {
+        return false;
+    }
+    let Some(ffmpeg) = subsync_platform::find_on_path("ffmpeg") else {
+        return false;
+    };
+    let _ = std::fs::remove_file(out_path);
+    let timestamp = format!("{:.3}", time_ms.max(0) as f64 / 1000.0);
+    let status = subsync_platform::silent_command(ffmpeg)
+        .args(["-y", "-v", "error", "-ss", &timestamp, "-i"])
+        .arg(reference)
+        .args(["-frames:v", "1", "-vf", "scale=640:-2"])
+        .arg(out_path)
+        .status();
+    status.is_ok_and(|status| status.success()) && out_path.is_file()
+}
+
+fn verify_frame_path() -> PathBuf {
+    std::env::temp_dir().join(format!("subsync-verify-frame-{}.jpg", std::process::id()))
+}
+
+fn load_verify_image(path: &Path) -> Option<slint::Image> {
+    slint::Image::load_from_path(path).ok()
+}
+
+fn scan_issue_summary(report: &RepairReport) -> Vec<String> {
+    let mut parts = Vec::new();
+    if report.overlaps_fixed > 0 {
+        parts.push(format!("{} overlapping cue(s)", report.overlaps_fixed));
+    }
+    if report.durations_extended > 0 {
+        parts.push(format!("{} short cue(s)", report.durations_extended));
+    }
+    if report.cues_shortened > 0 {
+        parts.push(format!(
+            "{} cue(s) trimmed to avoid overlap",
+            report.cues_shortened
+        ));
+    }
+    if report.cps_exceeded > 0 {
+        parts.push(format!("{} very fast line(s)", report.cps_exceeded));
+    }
+    if report.hi_annotations_removed > 0 {
+        parts.push(format!(
+            "{} hearing-impaired tag(s)",
+            report.hi_annotations_removed
+        ));
+    }
+    if report.empty_cues_removed > 0 {
+        parts.push(format!("{} empty cue(s)", report.empty_cues_removed));
+    }
+    parts
+}
+
+fn clear_scan(win: &MainWindow) {
+    win.set_scan_visible(false);
+    win.set_scan_warning(false);
+    win.set_scan_detail("".into());
+    win.set_can_fix_issues(false);
+    win.set_can_normalize(false);
+    win.set_can_undo(false);
+}
+
+/// silently inspect the selected subtitle for timing/text and encoding issues.
+fn run_preflight_scan(win: &MainWindow, state: &UiState) {
+    let path_str = win.get_subtitle_path().trim().to_string();
+    win.set_scan_status("".into());
+    if path_str.is_empty() {
+        clear_scan(win);
+        return;
+    }
+    let path = PathBuf::from(&path_str);
+    let can_undo = lock_state(&state.undo)
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.path == path);
+    if is_image_subtitle_file(&path) {
+        win.set_scan_visible(true);
+        win.set_scan_warning(true);
+        win.set_scan_detail(image_subtitle_message(&path).into());
+        win.set_can_fix_issues(false);
+        win.set_can_normalize(false);
+        win.set_can_undo(false);
+        return;
+    }
+    let cfg = lock_state(&state.config).clone();
+    let format = match text_subtitle_format(&path) {
+        Ok(format) => format,
+        Err(err) => {
+            win.set_scan_visible(true);
+            win.set_scan_warning(true);
+            win.set_scan_detail(format!("Could not inspect this subtitle: {err}").into());
+            win.set_can_fix_issues(false);
+            win.set_can_normalize(false);
+            win.set_can_undo(can_undo);
+            return;
+        }
+    };
+    let raw = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            win.set_scan_visible(true);
+            win.set_scan_warning(true);
+            win.set_scan_detail(format!("Could not read this subtitle: {err}").into());
+            win.set_can_fix_issues(false);
+            win.set_can_normalize(false);
+            win.set_can_undo(can_undo);
+            return;
+        }
+    };
+    let (text, _encoding) = match decode_bytes(
+        &raw,
+        cfg.encoding_override.as_deref(),
+        cfg.language_hint.as_deref(),
+    ) {
+        Ok(decoded) => decoded,
+        Err(err) => {
+            win.set_scan_visible(true);
+            win.set_scan_warning(true);
+            win.set_scan_detail(format!("Could not decode this subtitle: {err}").into());
+            win.set_can_fix_issues(false);
+            win.set_can_normalize(false);
+            win.set_can_undo(can_undo);
+            return;
+        }
+    };
+    let cues = match parse_cues(&text, format) {
+        Ok(cues) => cues,
+        Err(err) => {
+            win.set_scan_visible(true);
+            win.set_scan_warning(true);
+            win.set_scan_detail(format!("Could not parse this subtitle: {err}").into());
+            win.set_can_fix_issues(false);
+            win.set_can_normalize(false);
+            win.set_can_undo(can_undo);
+            return;
+        }
+    };
+    let report = scan_cues(&cues);
+    let issues = scan_issue_summary(&report);
+    let issue_present = !issues.is_empty();
+    let normalized = normalize_bytes(
+        &raw,
+        cfg.encoding_override.as_deref(),
+        cfg.language_hint.as_deref(),
+        false,
+    )
+    .ok();
+    let (encoding_text, encoding_issue) = match normalized {
+        Some(norm) => {
+            let source = norm.source_encoding.to_string();
+            let utf8 = source.eq_ignore_ascii_case("utf-8") || source.eq_ignore_ascii_case("utf8");
+            if norm.mojibake_repaired {
+                (
+                    format!("{source} with mojibake — normalize to clean UTF-8"),
+                    true,
+                )
+            } else if !utf8 {
+                (format!("{source} — normalize to clean UTF-8"), true)
+            } else {
+                (source, false)
+            }
+        }
+        None => ("could not decode".to_string(), false),
+    };
+    let supports_preserve = subsync_subtitle::repair::repair_preserves_format(format);
+    let mut lines = Vec::new();
+    if issue_present {
+        lines.push(format!("Found: {}", issues.join(", ")));
+    } else {
+        lines.push("No timing or text issues found.".to_string());
+    }
+    lines.push(format!("Encoding: {encoding_text}"));
+    if issue_present && !supports_preserve {
+        lines.push(
+            "One-click repair supports SRT, VTT, and SBV; other formats can be repaired with the CLI."
+                .to_string(),
+        );
+    }
+    win.set_scan_visible(issue_present || encoding_issue);
+    win.set_scan_warning(issue_present || encoding_issue);
+    win.set_scan_detail(lines.join("\n").into());
+    win.set_can_fix_issues(issue_present && supports_preserve);
+    win.set_can_normalize(encoding_issue);
+    win.set_can_undo(can_undo);
+}
+
+fn snapshot_original(state: &UiState, path: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|err| format!("could not read original: {err}"))?;
+    *lock_state(&state.undo) = Some(UndoSnapshot {
+        path: path.to_path_buf(),
+        bytes,
+    });
+    Ok(())
+}
+
+fn valid_recent_items(cfg: &AppConfig) -> Vec<RecentItem> {
+    cfg.recent_files
+        .iter()
+        .filter(|item| !item.subtitle.trim().is_empty() && !item.reference.trim().is_empty())
+        .take(6)
+        .cloned()
+        .collect()
+}
+
+fn recent_rows_from(cfg: &AppConfig) -> Vec<RecentRow> {
+    valid_recent_items(cfg)
+        .into_iter()
+        .map(|item| RecentRow {
+            name: display_name(&item.subtitle),
+            detail: format!("with {}", display_name(&item.reference)).into(),
+        })
+        .collect()
+}
+
+fn refresh_recents(win: &MainWindow, state: &UiState) {
+    let rows = recent_rows_from(&lock_state(&state.config));
+    win.set_recent_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn remember_recent_shared(
+    config: &Mutex<AppConfig>,
+    config_path: Option<&Path>,
+    reference: &Path,
+    subtitle: &Path,
+) -> Vec<RecentRow> {
+    let entry = RecentItem {
+        reference: reference.display().to_string(),
+        subtitle: subtitle.display().to_string(),
+    };
+    let mut cfg = lock_state(config);
+    cfg.recent_files
+        .retain(|item| !item.subtitle.eq_ignore_ascii_case(&entry.subtitle));
+    cfg.recent_files.insert(0, entry);
+    cfg.recent_files.truncate(8);
+    let remember = cfg.remember_changes;
+    let rows = recent_rows_from(&cfg);
+    if remember
+        && let Some(path) = config_path
+        && let Err(err) = cfg.save_to(path)
+    {
+        eprintln!("warning: failed to save config: {err}");
+    }
+    rows
+}
+
+fn drift_preset_factor(preset: &str) -> Option<f64> {
+    let (from, to) = match preset.trim() {
+        "23.976 → 25 fps" => (23.976, 25.0),
+        "25 → 23.976 fps" => (25.0, 23.976),
+        "23.976 → 24 fps" => (23.976, 24.0),
+        "24 → 23.976 fps" => (24.0, 23.976),
+        "24 → 25 fps" => (24.0, 25.0),
+        "25 → 24 fps" => (25.0, 24.0),
+        "29.97 → 23.976 fps" => (29.97, 23.976),
+        _ => return None,
+    };
+    fps_factor(from, to).ok()
+}
+
+fn post_sync_repair(path: &Path, enabled: bool, strip_hi: bool) -> (String, Option<String>) {
+    if !enabled && !strip_hi {
+        return (String::new(), None);
+    }
+    let opts = if enabled {
+        RepairOptions {
+            strip_hi,
+            ..Default::default()
+        }
+    } else {
+        RepairOptions {
+            fix_overlaps: false,
+            min_duration_ms: 0,
+            min_gap_ms: 0,
+            max_cps: 0.0,
+            strip_hi: true,
+        }
+    };
+    match repair_subtitle_in_place(path, &opts) {
+        Ok(report) if report.changed() => {
+            let note = format!(
+                " · repaired ({} overlaps, {} durations, {} HI tags)",
+                report.overlaps_fixed, report.durations_extended, report.hi_annotations_removed
+            );
+            (note, None)
+        }
+        Ok(_) => (String::new(), None),
+        Err(err) => (
+            String::new(),
+            Some(format!(
+                "warning: repair failed for {}: {err}",
+                path.display()
+            )),
+        ),
+    }
 }
 
 #[cfg(windows)]
@@ -690,10 +1073,18 @@ fn handle_dropped_file(win: &MainWindow, state: &UiState, path: &Path) {
     }
     refresh_file_names(win);
     refresh_sync_flow(win);
+    run_preflight_scan(win, state);
     remember_last_dir(state, path);
     let ready =
         !win.get_reference_path().trim().is_empty() && !win.get_subtitle_path().trim().is_empty();
-    if ready {
+    let subtitle_path = PathBuf::from(win.get_subtitle_path().trim());
+    if is_image_subtitle_file(&subtitle_path) {
+        set_status(
+            win,
+            StatusKind::Failed,
+            "Failed: Image-based subtitles need OCR and are not supported.",
+        );
+    } else if ready {
         set_status(win, StatusKind::Info, "Files ready. Choose Fix subtitles.");
     } else if win.get_reference_path().trim().is_empty() {
         set_status(
@@ -711,9 +1102,9 @@ fn handle_dropped_file(win: &MainWindow, state: &UiState, path: &Path) {
 }
 
 /// Register OS drag-and-drop through the winit window event loop.
-fn register_file_drop(ui: &MainWindow, state: &Rc<UiState>) {
+fn register_file_drop(ui: &MainWindow, state: &Arc<UiState>) {
     let weak = ui.as_weak();
-    let state = Rc::clone(state);
+    let state = Arc::clone(state);
     ui.window().on_winit_window_event(move |_window, event| {
         match event {
             winit::event::WindowEvent::HoveredFile(_) => {
@@ -766,6 +1157,61 @@ fn apply_qa_preview(win: &MainWindow) {
     }
     if let Ok(theme) = std::env::var("SUBSYNC_QA_THEME") {
         win.set_theme_mode(theme.into());
+    }
+    if std::env::var("SUBSYNC_QA_RECENTS").is_ok_and(|value| value == "1") {
+        win.set_recent_rows(ModelRc::new(VecModel::from(vec![
+            RecentRow {
+                name: "Episode.01.srt".into(),
+                detail: "with Episode.01.mkv".into(),
+            },
+            RecentRow {
+                name: "Documentary.en.vtt".into(),
+                detail: "with Documentary.mp4".into(),
+            },
+        ])));
+    }
+    if std::env::var("SUBSYNC_QA_SCAN").is_ok_and(|value| value == "1") {
+        win.set_scan_visible(true);
+        win.set_scan_warning(true);
+        win.set_scan_detail(
+            "Found: 3 overlapping cue(s), 2 short cue(s), 1 hearing-impaired tag(s)\nEncoding: windows-1252 — normalize to clean UTF-8"
+                .into(),
+        );
+        win.set_can_fix_issues(true);
+        win.set_can_normalize(true);
+        win.set_can_undo(true);
+    }
+    if std::env::var("SUBSYNC_QA_EMBEDDED").is_ok_and(|value| value == "1") {
+        win.set_embedded_summary(
+            "2 subtitle track(s) found. Extract a text track to use it.".into(),
+        );
+        win.set_embedded_rows(ModelRc::new(VecModel::from(vec![
+            EmbeddedRow {
+                label: "Track 1 · eng".into(),
+                detail: "English · Stream 2 · subrip · default".into(),
+                extractable: true,
+            },
+            EmbeddedRow {
+                label: "Track 2 · jpn".into(),
+                detail: "Stream 3 · hdmv_pgs_subtitle · image-based, needs OCR".into(),
+                extractable: false,
+            },
+        ])));
+    }
+    if std::env::var("SUBSYNC_QA_UPDATE_NOTES").is_ok_and(|value| value == "1") {
+        win.set_update_status(
+            "Update available: v0.2.0. Choose Install update to verify and install it.".into(),
+        );
+        win.set_update_notes(
+            updates::format_update_notes(
+                "Highlights\n- Pre-flight scan and Review & fix with undo\n- Post-sync verify preview with ±0.5s nudge\n- Frame-rate drift repair presets\n- Embedded text subtitle extraction\n- Honest image-subtitle detection",
+            )
+            .into(),
+        );
+    }
+    if std::env::var("SUBSYNC_QA_BATCH_OPTIONS").is_ok_and(|value| value == "1") {
+        win.set_batch_repair(true);
+        win.set_batch_strip_hi(true);
     }
     let Ok(state) = std::env::var("SUBSYNC_QA_STATE") else {
         return;
@@ -820,7 +1266,31 @@ fn apply_qa_preview(win: &MainWindow) {
             win.set_preview_available(true);
             win.set_preview_timing("00:00:02,500 → 00:00:05,120".into());
             win.set_preview_text("This is the first synced line.".into());
+            if let Ok(frame_path) = std::env::var("SUBSYNC_QA_VERIFY_FRAME")
+                && let Some(image) = load_verify_image(Path::new(&frame_path))
+            {
+                win.set_preview_image(image);
+                win.set_preview_image_available(true);
+            }
             win.set_flow_state(FlowState::Done);
+        }
+        "image_sub" => {
+            let sup = dir.join("Movie.sup");
+            set_files(win, &reference, &sup, false);
+            win.set_scan_visible(true);
+            win.set_scan_warning(true);
+            win.set_scan_detail(image_subtitle_message(&sup).into());
+            win.set_can_fix_issues(false);
+            win.set_can_normalize(false);
+            win.set_can_undo(false);
+            win.set_error_message(
+                format!(
+                    "{}. Use a text subtitle instead.",
+                    image_subtitle_message(&sup)
+                )
+                .into(),
+            );
+            win.set_flow_state(FlowState::Error);
         }
         "error" => {
             set_files(win, &reference, &subtitle, true);
@@ -853,11 +1323,15 @@ fn main() -> Result<(), slint::PlatformError> {
         DedupStore::open(dedup_store_path(config_path.as_deref())).map_or(0, |store| store.len());
     ui.set_processed_count(initial_processed.to_string().into());
 
-    let state = Rc::new(UiState {
-        config: RefCell::new(initial_config.clone()),
+    let state = Arc::new(UiState {
+        config: Arc::new(Mutex::new(initial_config.clone())),
         config_path,
+        undo: Arc::new(Mutex::new(None)),
+        verify: Arc::new(Mutex::new(VerifyState::default())),
+        embedded: Arc::new(Mutex::new(Vec::new())),
     });
     refresh_preview(&ui, &state);
+    refresh_recents(&ui, &state);
     register_file_drop(&ui, &state);
     #[cfg(debug_assertions)]
     apply_qa_preview(&ui);
@@ -869,7 +1343,7 @@ fn main() -> Result<(), slint::PlatformError> {
         // Primary drop-zone click: accepts a video/audio reference or a
         // subtitle dropped/picked on its own.
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_primary_file(move || {
             let Some(win) = weak.upgrade() else { return };
             if win.get_is_running() {
@@ -891,7 +1365,7 @@ fn main() -> Result<(), slint::PlatformError> {
         // Manual reference picker inside Advanced options. Also accepts an
         // already-synced subtitle as the reference.
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_reference(move || {
             let Some(win) = weak.upgrade() else { return };
             if win.get_is_running() {
@@ -907,19 +1381,29 @@ fn main() -> Result<(), slint::PlatformError> {
                 assign_manual_reference(&win, &path);
                 refresh_file_names(&win);
                 refresh_sync_flow(&win);
+                run_preflight_scan(&win, &state);
                 remember_last_dir(&state, &path);
-                set_status(
-                    &win,
-                    StatusKind::Info,
-                    "Reference selected. Choose Fix subtitles when ready.",
-                );
+                let subtitle_path = PathBuf::from(win.get_subtitle_path().trim());
+                if is_image_subtitle_file(&subtitle_path) {
+                    set_status(
+                        &win,
+                        StatusKind::Failed,
+                        "Failed: Image-based subtitles need OCR and are not supported.",
+                    );
+                } else {
+                    set_status(
+                        &win,
+                        StatusKind::Info,
+                        "Reference selected. Choose Fix subtitles when ready.",
+                    );
+                }
             }
         });
     }
     {
         // Sidecar chip "Change" and Advanced subtitle picker.
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_subtitle(move || {
             let Some(win) = weak.upgrade() else { return };
             if win.get_is_running() {
@@ -933,18 +1417,27 @@ fn main() -> Result<(), slint::PlatformError> {
                 assign_subtitle(&win, &path, false);
                 refresh_file_names(&win);
                 refresh_sync_flow(&win);
+                run_preflight_scan(&win, &state);
                 remember_last_dir(&state, &path);
-                set_status(
-                    &win,
-                    StatusKind::Info,
-                    "Subtitle selected. Choose Fix subtitles when ready.",
-                );
+                if is_image_subtitle_file(&path) {
+                    set_status(
+                        &win,
+                        StatusKind::Failed,
+                        "Failed: Image-based subtitles need OCR and are not supported.",
+                    );
+                } else {
+                    set_status(
+                        &win,
+                        StatusKind::Info,
+                        "Subtitle selected. Choose Fix subtitles when ready.",
+                    );
+                }
             }
         });
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_shift_subtitle(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", SUBTITLE_FILTERS);
@@ -965,7 +1458,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_convert_subtitle(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", SUBTITLE_FILTERS);
@@ -986,7 +1479,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_batch_folder(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut dialog = rfd::FileDialog::new();
@@ -1006,7 +1499,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_batch_video_dir(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut dialog = rfd::FileDialog::new();
@@ -1026,7 +1519,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_batch_subtitle_dir(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut dialog = rfd::FileDialog::new();
@@ -1046,7 +1539,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_batch_output_dir(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut dialog = rfd::FileDialog::new();
@@ -1062,7 +1555,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_destination_folder(move || {
             let Some(win) = weak.upgrade() else { return };
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1079,7 +1572,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_pick_manual_destination_folder(move || {
             let Some(win) = weak.upgrade() else { return };
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1094,7 +1587,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // ---- Settings / theme / about ----
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_settings_changed(move || {
             if let Some(win) = weak.upgrade() {
                 apply_ui_settings(&win, &state, false);
@@ -1104,7 +1597,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_refresh_preview(move || {
             if let Some(win) = weak.upgrade() {
                 refresh_preview(&win, &state);
@@ -1124,6 +1617,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
+        let state = Arc::clone(&state);
         ui.on_reset_sync(move || {
             let Some(win) = weak.upgrade() else { return };
             if win.get_is_running() {
@@ -1140,6 +1634,14 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_status_kind(StatusKind::Info);
             win.set_progress(0.0);
             clear_preview(&win);
+            clear_scan(&win);
+            win.set_scan_status("".into());
+            win.set_embedded_summary("".into());
+            win.set_embedded_rows(ModelRc::new(VecModel::from(Vec::<EmbeddedRow>::new())));
+            lock_state(&state.embedded).clear();
+            *lock_state(&state.undo) = None;
+            *lock_state(&state.verify) = VerifyState::default();
+            refresh_recents(&win, &state);
             win.set_flow_state(FlowState::Empty);
         });
     }
@@ -1179,15 +1681,21 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = weak.clone();
             let current = VERSION.to_string();
             thread::spawn(move || {
-                let message = match updates::fetch_latest_release() {
-                    Ok(release) if updates::is_newer(&release.tag, &current) => format!(
-                        "Update available: {}. Open About and choose Install update to verify and install it.",
-                        release.tag
+                let (message, notes) = match updates::fetch_latest_release() {
+                    Ok(release) if updates::is_newer(&release.tag, &current) => (
+                        format!(
+                            "Update available: {}. Choose Install update to verify and install it.",
+                            release.tag
+                        ),
+                        updates::release_notes(&release),
                     ),
-                    Ok(_) => format!("You are up to date ({current})."),
-                    Err(err) => format!("Could not check for updates: {err}"),
+                    Ok(_) => (format!("You are up to date ({current})."), String::new()),
+                    Err(err) => (format!("Could not check for updates: {err}"), String::new()),
                 };
-                on_ui(&weak, move |win| win.set_update_status(message.into()));
+                on_ui(&weak, move |win| {
+                    win.set_update_status(message.into());
+                    win.set_update_notes(notes.into());
+                });
             });
         });
     }
@@ -1217,6 +1725,588 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // ---- Recents ----
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_open_recent(move |index| {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let item = {
+                let cfg = lock_state(&state.config);
+                valid_recent_items(&cfg).get(index as usize).cloned()
+            };
+            let Some(item) = item else { return };
+            let reference = PathBuf::from(item.reference);
+            let subtitle = PathBuf::from(item.subtitle);
+            if !reference.exists() || !subtitle.exists() {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: One of those recent files is no longer available.",
+                );
+                return;
+            }
+            let reference_string = reference.display().to_string();
+            let subtitle_string = subtitle.display().to_string();
+            win.set_reference_path(reference_string.clone().into());
+            win.set_reference_name(display_name(&reference_string));
+            win.set_subtitle_path(subtitle_string.clone().into());
+            win.set_subtitle_name(display_name(&subtitle_string));
+            win.set_subtitle_found_auto(false);
+            clear_preview(&win);
+            refresh_sync_flow(&win);
+            run_preflight_scan(&win, &state);
+            remember_last_dir(&state, &subtitle);
+            if is_image_subtitle_file(&subtitle) {
+                set_status(
+                    &win,
+                    StatusKind::Failed,
+                    "Failed: Image-based subtitles need OCR and are not supported.",
+                );
+            } else {
+                set_status(&win, StatusKind::Info, "Files ready. Choose Fix subtitles.");
+            }
+        });
+    }
+
+    // ---- Pre-flight Review & fix ----
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_apply_fixes(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let path = PathBuf::from(win.get_subtitle_path().trim());
+            if path.as_os_str().is_empty() {
+                return;
+            }
+            if let Err(err) = snapshot_original(&state, &path) {
+                win.set_scan_status(format!("Could not start repair: {err}").into());
+                return;
+            }
+            let opts = RepairOptions {
+                strip_hi: true,
+                ..Default::default()
+            };
+            match repair_subtitle_in_place(&path, &opts) {
+                Ok(report) => {
+                    if !report.changed() {
+                        *lock_state(&state.undo) = None;
+                    }
+                    let message = if report.changed() {
+                        format!(
+                            "Fixed {} cue(s): {} overlaps, {} short durations, {} fast lines, {} hearing-impaired tags removed.",
+                            report.cues_out,
+                            report.overlaps_fixed,
+                            report.durations_extended,
+                            report.cps_exceeded,
+                            report.hi_annotations_removed
+                        )
+                    } else {
+                        "No changes were needed.".to_string()
+                    };
+                    run_preflight_scan(&win, &state);
+                    win.set_scan_status(message.clone().into());
+                    set_status(&win, StatusKind::Ok, &format!("Done: {message}"));
+                    push_log(&win, &format!("Review & fix: {message}"));
+                }
+                Err(err) => {
+                    *lock_state(&state.undo) = None;
+                    let message = format!("Could not repair this subtitle: {err}");
+                    run_preflight_scan(&win, &state);
+                    win.set_scan_status(message.clone().into());
+                    set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
+                    push_log(&win, &format!("Review & fix failed: {err}"));
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_normalize_encoding(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let path = PathBuf::from(win.get_subtitle_path().trim());
+            if path.as_os_str().is_empty() {
+                return;
+            }
+            if let Err(err) = snapshot_original(&state, &path) {
+                win.set_scan_status(format!("Could not start encoding fix: {err}").into());
+                return;
+            }
+            let cfg = lock_state(&state.config).clone();
+            match normalize_encoding_file(&cfg, &path, &path, &TextJobOptions::default(), false) {
+                Ok(result) => {
+                    run_preflight_scan(&win, &state);
+                    win.set_scan_status(result.message.clone().into());
+                    set_status(&win, StatusKind::Ok, &format!("Done: {}", result.message));
+                    push_log(&win, &format!("Review & fix: {}", result.message));
+                }
+                Err(err) => {
+                    *lock_state(&state.undo) = None;
+                    let message = format!("Could not normalize encoding: {err}");
+                    run_preflight_scan(&win, &state);
+                    win.set_scan_status(message.clone().into());
+                    set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
+                    push_log(&win, &format!("Encoding normalization failed: {err}"));
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_undo_fixes(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let path = PathBuf::from(win.get_subtitle_path().trim());
+            let snapshot = lock_state(&state.undo).take();
+            let Some(snapshot) = snapshot.filter(|snapshot| snapshot.path == path) else {
+                win.set_scan_status("Nothing to undo.".into());
+                return;
+            };
+            match std::fs::write(&snapshot.path, &snapshot.bytes) {
+                Ok(()) => {
+                    run_preflight_scan(&win, &state);
+                    let message = "Restored the original subtitle.";
+                    win.set_scan_status(message.into());
+                    set_status(&win, StatusKind::Ok, &format!("Done: {message}"));
+                    push_log(&win, "Review & fix: restored original subtitle bytes.");
+                }
+                Err(err) => {
+                    *lock_state(&state.undo) = Some(snapshot);
+                    let message = format!("Could not undo: {err}");
+                    win.set_scan_status(message.clone().into());
+                    set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
+                }
+            }
+        });
+    }
+
+    // ---- Verify preview nudge ----
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_nudge_verify(move |delta| {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let output_str = win.get_last_output().trim().to_string();
+            if output_str.is_empty() {
+                return;
+            }
+            let target = PathBuf::from(&output_str);
+            let reference = PathBuf::from(win.get_reference_path().trim());
+            let (total_offset, prev_offset, base_output, base_bytes) = {
+                let mut verify = lock_state(&state.verify);
+                if verify.base_bytes.is_empty()
+                    && let Ok(bytes) = std::fs::read(&target)
+                {
+                    verify.base_output = Some(target.clone());
+                    verify.base_bytes = bytes;
+                }
+                let prev = verify.offset_ms;
+                let base_output = verify.base_output.clone().unwrap_or_else(|| target.clone());
+                let base_bytes = verify.base_bytes.clone();
+                verify.offset_ms += (f64::from(delta) * 1000.0).round() as i64;
+                (verify.offset_ms, prev, base_output, base_bytes)
+            };
+            let cfg = lock_state(&state.config).clone();
+            let ext = base_output
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("srt")
+                .to_string();
+            let temp_in = std::env::temp_dir().join(format!(
+                "subsync-nudge-base-{}-{total_offset}.{ext}",
+                std::process::id()
+            ));
+            let temp_out = std::env::temp_dir().join(format!(
+                "subsync-nudge-out-{}-{total_offset}.{ext}",
+                std::process::id()
+            ));
+            win.set_is_running(true);
+            set_status(&win, StatusKind::Info, "Adjusting saved subtitle timing...");
+            let weak_final = weak.clone();
+            let verify_on_err = Arc::clone(&state.verify);
+            thread::spawn(move || {
+                let outcome = (|| -> Result<(Option<FirstCue>, Option<PathBuf>), String> {
+                    std::fs::write(&temp_in, &base_bytes).map_err(|err| err.to_string())?;
+                    let opts = TextJobOptions::default();
+                    let shift_res = shift_file(&cfg, &temp_in, total_offset, &temp_out, &opts);
+                    let _ = std::fs::remove_file(&temp_in);
+                    shift_res.map_err(|err| err.to_string())?;
+                    let read_res = std::fs::read(&temp_out);
+                    let _ = std::fs::remove_file(&temp_out);
+                    let bytes = read_res.map_err(|err| err.to_string())?;
+                    subsync_platform::atomic_write(&target, &bytes)
+                        .map_err(|err| err.to_string())?;
+                    let cue = load_first_cue(&target);
+                    let frame = cue.as_ref().and_then(|cue| {
+                        let frame_path = verify_frame_path();
+                        extract_verify_frame(&reference, cue.start_ms, &frame_path)
+                            .then_some(frame_path)
+                    });
+                    Ok((cue, frame))
+                })();
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match outcome {
+                        Ok((cue, frame)) => {
+                            if let Some(cue) = cue {
+                                win.set_preview_available(true);
+                                win.set_preview_timing(cue.timing.into());
+                                win.set_preview_text(cue.text.into());
+                            }
+                            if let Some(frame) = frame
+                                && let Some(image) = load_verify_image(&frame)
+                            {
+                                win.set_preview_image(image);
+                                win.set_preview_image_available(true);
+                            }
+                            let label = format_shift_human(total_offset);
+                            let text = format!("Timing adjusted to {label}.");
+                            win.set_verify_status(text.clone().into());
+                            set_status(win, StatusKind::Ok, &format!("Done: {text}"));
+                            push_log(win, &format!("Verify nudge: {text}"));
+                        }
+                        Err(err) => {
+                            lock_state(&verify_on_err).offset_ms = prev_offset;
+                            let text = format!("Failed: could not nudge timing: {err}");
+                            win.set_verify_status(text.clone().into());
+                            set_status(win, StatusKind::Failed, &text);
+                            push_log(win, &text);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- Drift fix after sync ----
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_fix_drift(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let preset = win.get_drift_preset().to_string();
+            let Some(factor) = drift_preset_factor(&preset) else {
+                win.set_drift_status("Choose a frame-rate conversion first.".into());
+                return;
+            };
+            let input = PathBuf::from(win.get_last_output().trim());
+            if input.as_os_str().is_empty() {
+                win.set_drift_status("Sync a subtitle before fixing drift.".into());
+                return;
+            }
+            let reference = PathBuf::from(win.get_reference_path().trim());
+            let parent = input.parent().unwrap_or_else(|| Path::new("."));
+            let stem = input
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("subtitle");
+            let ext = input
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("srt");
+            let output = pick_unique_path(&parent.join(format!("{stem}_retimed.{ext}")));
+            let cfg = lock_state(&state.config).clone();
+            win.set_is_running(true);
+            set_status(&win, StatusKind::Info, "Fixing frame-rate drift...");
+            let weak_final = weak.clone();
+            let verify_shared = Arc::clone(&state.verify);
+            let output_for_state = output.clone();
+            thread::spawn(move || {
+                let result = (|| -> Result<DriftResult, String> {
+                    let job =
+                        retime_file(&cfg, &input, factor, &output, &TextJobOptions::default())
+                            .map_err(|err| err.to_string())?;
+                    let base_bytes = std::fs::read(&job.output_path).unwrap_or_default();
+                    let cue = load_first_cue(&job.output_path);
+                    let frame = cue.as_ref().and_then(|cue| {
+                        let frame_path = verify_frame_path();
+                        extract_verify_frame(&reference, cue.start_ms, &frame_path)
+                            .then_some(frame_path)
+                    });
+                    Ok(DriftResult {
+                        output_path: job.output_path,
+                        base_bytes,
+                        cue,
+                        frame,
+                    })
+                })();
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match result {
+                        Ok(DriftResult {
+                            output_path,
+                            base_bytes,
+                            cue,
+                            frame,
+                        }) => {
+                            *lock_state(&verify_shared) = VerifyState {
+                                base_output: Some(output_for_state.clone()),
+                                base_bytes,
+                                offset_ms: 0,
+                            };
+                            win.set_last_output(output_path.display().to_string().into());
+                            if let Some(cue) = cue {
+                                win.set_preview_available(true);
+                                win.set_preview_timing(cue.timing.into());
+                                win.set_preview_text(cue.text.into());
+                            }
+                            if let Some(frame) = frame
+                                && let Some(image) = load_verify_image(&frame)
+                            {
+                                win.set_preview_image(image);
+                                win.set_preview_image_available(true);
+                            } else {
+                                win.set_preview_image_available(false);
+                            }
+                            let text = format!(
+                                "Drift fixed for {preset} (factor {factor:.4}) → {}",
+                                output_path.display()
+                            );
+                            win.set_drift_status(text.clone().into());
+                            win.set_verify_status("".into());
+                            set_status(win, StatusKind::Ok, &format!("Done: {text}"));
+                            push_log(win, &format!("Drift fix: {text}"));
+                        }
+                        Err(err) => {
+                            let text = format!("Failed: could not fix drift: {err}");
+                            win.set_drift_status(text.clone().into());
+                            set_status(win, StatusKind::Failed, &text);
+                            push_log(win, &text);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // ---- Embedded subtitle extraction ----
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_probe_embedded(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let reference = PathBuf::from(win.get_reference_path().trim());
+            if reference.as_os_str().is_empty() {
+                win.set_embedded_summary("Choose a video first.".into());
+                return;
+            }
+            if !is_video_reference(&reference) {
+                win.set_embedded_summary(
+                    "Embedded subtitle tracks are only found in video files.".into(),
+                );
+                return;
+            }
+            win.set_is_running(true);
+            win.set_embedded_summary("Looking for embedded subtitles...".into());
+            win.set_embedded_rows(ModelRc::new(VecModel::from(Vec::<EmbeddedRow>::new())));
+            push_log(
+                &win,
+                &format!("Scanning for embedded subtitles: {}", reference.display()),
+            );
+            let weak_final = weak.clone();
+            let state_probe = Arc::clone(&state);
+            thread::spawn(move || {
+                let outcome = match probe_subtitles(&reference) {
+                    Ok(probe) => {
+                        let streams = probe.streams;
+                        let rows: Vec<EmbeddedRow> = streams
+                            .iter()
+                            .map(|stream| {
+                                let lang = if stream.language.trim().is_empty() {
+                                    "und"
+                                } else {
+                                    stream.language.trim()
+                                };
+                                let mut detail = stream.title.trim().to_string();
+                                if detail.is_empty() {
+                                    detail = format!(
+                                        "Stream {} · {}",
+                                        stream.stream_index, stream.codec_name
+                                    );
+                                } else {
+                                    detail = format!(
+                                        "{} · Stream {} · {}",
+                                        detail, stream.stream_index, stream.codec_name
+                                    );
+                                }
+                                if stream.is_default {
+                                    detail.push_str(" · default");
+                                }
+                                if !stream.is_extractable() {
+                                    detail.push_str(" · image-based, needs OCR");
+                                }
+                                EmbeddedRow {
+                                    label: format!("Track {} · {lang}", stream.subtitle_order + 1)
+                                        .into(),
+                                    detail: detail.into(),
+                                    extractable: stream.is_extractable(),
+                                }
+                            })
+                            .collect();
+                        let summary = if streams.is_empty() {
+                            "No embedded subtitle tracks found in this video.".to_string()
+                        } else {
+                            format!(
+                                "{} subtitle track(s) found. Extract a text track to use it.",
+                                streams.len()
+                            )
+                        };
+                        Ok((streams, rows, summary))
+                    }
+                    Err(err) => Err(err.to_string()),
+                };
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match outcome {
+                        Ok((streams, rows, summary)) => {
+                            *lock_state(&state_probe.embedded) = streams;
+                            win.set_embedded_rows(ModelRc::new(VecModel::from(rows)));
+                            win.set_embedded_summary(summary.clone().into());
+                            push_log(win, &summary);
+                        }
+                        Err(err) => {
+                            let text = format!("Could not scan embedded subtitles: {err}");
+                            win.set_embedded_summary(text.clone().into());
+                            push_log(win, &text);
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        let cancel_flag = Arc::clone(&cancel_flag);
+        ui.on_extract_embedded(move |index, as_reference| {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_is_running() {
+                return;
+            }
+            let reference = PathBuf::from(win.get_reference_path().trim());
+            let streams = lock_state(&state.embedded).clone();
+            let Some(row_stream) = streams.get(index as usize) else {
+                return;
+            };
+            let stream = match select_subtitle_stream(&streams, Some(row_stream.stream_index), None)
+            {
+                Ok(stream) => stream.clone(),
+                Err(err) => {
+                    win.set_embedded_summary(err.to_string().into());
+                    return;
+                }
+            };
+            let ext = stream.extension.as_deref().unwrap_or("srt");
+            let parent = reference
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let stem = reference
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("subtitle");
+            let raw_lang = stream.language.trim().to_ascii_lowercase();
+            let tag = if raw_lang.is_empty() {
+                format!("stream{}", stream.stream_index)
+            } else {
+                raw_lang
+            };
+            let output = pick_unique_path(&parent.join(format!("{stem}.{tag}.{ext}")));
+            cancel_flag.store(false, Ordering::Relaxed);
+            win.set_is_running(true);
+            win.set_embedded_summary(
+                format!(
+                    "Extracting stream {} → {}",
+                    stream.stream_index,
+                    output.display()
+                )
+                .into(),
+            );
+            push_log(
+                &win,
+                &format!(
+                    "Extracting embedded subtitle stream {} from {}",
+                    stream.stream_index,
+                    reference.display()
+                ),
+            );
+            let cancel_worker = Arc::clone(&cancel_flag);
+            let weak_final = weak.clone();
+            let state_ui = Arc::clone(&state);
+            thread::spawn(move || {
+                let result = extract_subtitle_stream(
+                    &reference,
+                    stream.stream_index,
+                    &stream.codec_name,
+                    &output,
+                    &cancel_worker,
+                );
+                on_ui(&weak_final, move |win| {
+                    win.set_is_running(false);
+                    match result {
+                        Ok(Some(output_path)) => {
+                            if as_reference {
+                                assign_manual_reference(win, &output_path);
+                            } else {
+                                assign_subtitle(win, &output_path, false);
+                            }
+                            refresh_file_names(win);
+                            refresh_sync_flow(win);
+                            run_preflight_scan(win, &state_ui);
+                            remember_last_dir(&state_ui, &output_path);
+                            let text = if as_reference {
+                                format!(
+                                    "Done: Extracted {} and used it as the reference.",
+                                    output_path.display()
+                                )
+                            } else {
+                                format!(
+                                    "Done: Extracted {} and selected it as the subtitle to fix.",
+                                    output_path.display()
+                                )
+                            };
+                            win.set_embedded_summary(text.clone().into());
+                            set_status(win, StatusKind::Ok, &text);
+                            push_log(win, &text);
+                        }
+                        Ok(None) => {
+                            let text = "Subtitle extraction was cancelled.".to_string();
+                            win.set_embedded_summary(text.clone().into());
+                            push_log(win, &text);
+                        }
+                        Err(err) => {
+                            let text = format!("Could not extract subtitle: {err}");
+                            win.set_embedded_summary(text.clone().into());
+                            push_log(win, &text);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     // ---- Cancel ----
     {
         let cancel = Arc::clone(&cancel_flag);
@@ -1228,7 +2318,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // ---- Single automatic sync ----
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         let cancel_flag = Arc::clone(&cancel_flag);
         ui.on_start_sync(move || {
             let Some(win) = weak.upgrade() else { return };
@@ -1242,10 +2332,21 @@ fn main() -> Result<(), slint::PlatformError> {
                 win.set_error_message("Choose a video and a subtitle first.".into());
                 return;
             }
+            if is_image_subtitle_file(&subtitle) {
+                win.set_flow_state(FlowState::Error);
+                win.set_error_message(
+                    format!(
+                        "{}. Use a text subtitle instead.",
+                        image_subtitle_message(&subtitle)
+                    )
+                    .into(),
+                );
+                return;
+            }
             apply_ui_settings(&win, &state, false);
-            let cfg = state.config.borrow().clone();
+            let cfg = lock_state(&state.config).clone();
             let engine_override = engine_override_from_label(&win.get_engine_override());
-            let opts = sync_job_options(win.get_overwrite_input());
+            let opts = sync_job_options(&cfg, win.get_overwrite_input());
 
             cancel_flag.store(false, Ordering::Relaxed);
             win.set_is_running(true);
@@ -1260,6 +2361,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let cancel_worker = Arc::clone(&cancel_flag);
             let weak_events = weak.clone();
             let weak_final = weak.clone();
+            let config_shared = Arc::clone(&state.config);
+            let config_path_worker = state.config_path.clone();
+            let verify_shared = Arc::clone(&state.verify);
             thread::spawn(move || {
                 let (tx, rx) = mpsc::channel();
                 let relay = thread::spawn(move || {
@@ -1278,6 +2382,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 );
                 drop(tx);
                 let _ = relay.join();
+                let mut preview: Option<(String, String, Option<PathBuf>)> = None;
+                let mut base_bytes = Vec::new();
+                if let Ok(job) = &result
+                    && job.ok()
+                {
+                    base_bytes = std::fs::read(&job.output_path).unwrap_or_default();
+                    if let Some(cue) = load_first_cue(&job.output_path) {
+                        let frame_path = verify_frame_path();
+                        let frame = extract_verify_frame(&reference, cue.start_ms, &frame_path);
+                        preview = Some((cue.timing, cue.text, frame.then_some(frame_path)));
+                    }
+                }
                 on_ui(&weak_final, move |win| {
                     win.set_is_running(false);
                     match result {
@@ -1288,22 +2404,38 @@ fn main() -> Result<(), slint::PlatformError> {
                             set_status(win, outcome_kind(outcome.status), &text);
                             if ok {
                                 win.set_progress(1.0);
-                                win.set_last_output(
-                                    job.output_path.display().to_string().into(),
+                                let output_string = job.output_path.display().to_string();
+                                *lock_state(&verify_shared) = VerifyState {
+                                    base_output: Some(job.output_path.clone()),
+                                    base_bytes,
+                                    offset_ms: 0,
+                                };
+                                let rows = remember_recent_shared(
+                                    &config_shared,
+                                    config_path_worker.as_deref(),
+                                    &reference,
+                                    &subtitle,
                                 );
-                                if let Some((timing, preview)) =
-                                    load_subtitle_preview(&job.output_path)
-                                {
+                                win.set_recent_rows(ModelRc::new(VecModel::from(rows)));
+                                if let Some((timing, preview_text, frame)) = preview {
                                     win.set_preview_available(true);
                                     win.set_preview_timing(timing.into());
-                                    win.set_preview_text(preview.into());
+                                    win.set_preview_text(preview_text.into());
+                                    if let Some(frame) = frame
+                                        && let Some(image) = load_verify_image(&frame)
+                                    {
+                                        win.set_preview_image(image);
+                                        win.set_preview_image_available(true);
+                                    } else {
+                                        win.set_preview_image_available(false);
+                                    }
                                 } else {
-                                    clear_preview(win);
-                                    win.set_last_output(
-                                        job.output_path.display().to_string().into(),
-                                    );
                                     win.set_preview_available(false);
+                                    win.set_preview_timing("".into());
+                                    win.set_preview_text("".into());
+                                    win.set_preview_image_available(false);
                                 }
+                                win.set_last_output(output_string.into());
                                 win.set_error_message("".into());
                                 win.set_flow_state(FlowState::Done);
                             } else {
@@ -1341,7 +2473,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // ---- Manual shift ----
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_nudge_shift(move |delta| {
             if let Some(win) = weak.upgrade() {
                 let current = win
@@ -1359,7 +2491,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         let cancel_flag = Arc::clone(&cancel_flag);
         ui.on_start_shift(move || {
             let Some(win) = weak.upgrade() else { return };
@@ -1384,7 +2516,7 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let shift_label = format_shift_human(offset_ms);
             apply_ui_settings(&win, &state, false);
-            let cfg = state.config.borrow().clone();
+            let cfg = lock_state(&state.config).clone();
             let output =
                 manual_shift_output_path(&cfg, &subtitle, offset_ms, cfg.add_ms_prefix, None, None);
 
@@ -1428,7 +2560,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // ---- Convert to SRT ----
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         let cancel_flag = Arc::clone(&cancel_flag);
         ui.on_start_convert(move || {
             let Some(win) = weak.upgrade() else { return };
@@ -1457,7 +2589,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             apply_ui_settings(&win, &state, false);
-            let cfg = state.config.borrow().clone();
+            let cfg = lock_state(&state.config).clone();
             let parent = subtitle.parent().unwrap_or_else(|| Path::new("."));
             let stem = subtitle
                 .file_stem()
@@ -1555,7 +2687,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // ---- Batch: start ----
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         let cancel_flag = Arc::clone(&cancel_flag);
         let batch_pairs = Rc::clone(&batch_pairs);
         ui.on_batch_start(move || {
@@ -1573,9 +2705,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             apply_ui_settings(&win, &state, false);
-            let cfg = state.config.borrow().clone();
+            let cfg = lock_state(&state.config).clone();
             let config_path = state.config_path.clone();
             let engine_override = engine_override_from_label(&win.get_engine_override());
+            let batch_repair = win.get_batch_repair();
+            let batch_strip_hi = win.get_batch_strip_hi();
             let output_dir = {
                 let raw = win.get_batch_output_dir().trim().to_string();
                 if raw.is_empty() {
@@ -1717,6 +2851,15 @@ fn main() -> Result<(), slint::PlatformError> {
                     match result {
                         Ok(job) => {
                             let outcome = &job.outcome;
+                            let mut repair_note = String::new();
+                            if job.ok() {
+                                let (note, warning) =
+                                    post_sync_repair(&job.output_path, batch_repair, batch_strip_hi);
+                                repair_note = note;
+                                if let Some(warning) = warning {
+                                    on_ui(&weak_final, move |win| push_log(win, &warning));
+                                }
+                            }
                             match outcome.status {
                                 SyncStatus::Success => {
                                     ok_count += 1;
@@ -1733,11 +2876,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                         &weak_final,
                                         idx,
                                         "Done",
-                                        &outcome.message,
+                                        &format!("{}{repair_note}", outcome.message),
                                         2,
                                     );
                                     let line = format!(
-                                        "[{}/{total}] synced -> {}",
+                                        "[{}/{total}] synced -> {}{repair_note}",
                                         idx + 1,
                                         outcome.output_path.as_deref().unwrap_or("<none>")
                                     );
@@ -1759,11 +2902,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                         &weak_final,
                                         idx,
                                         "Needs Review",
-                                        &outcome.message,
+                                        &format!("{}{repair_note}", outcome.message),
                                         3,
                                     );
                                     let line = format!(
-                                        "[{}/{total}] needs review -> {}",
+                                        "[{}/{total}] needs review -> {}{repair_note}",
                                         idx + 1,
                                         outcome.output_path.as_deref().unwrap_or("<none>")
                                     );
@@ -1874,7 +3017,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // ---- Batch: clear processed history ----
     {
         let weak = ui.as_weak();
-        let state = Rc::clone(&state);
+        let state = Arc::clone(&state);
         ui.on_clear_processed(move || {
             let Some(win) = weak.upgrade() else { return };
             if win.get_is_running() {
@@ -1930,12 +3073,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     "Update available: {}. Open About to download and install it.",
                     release.tag
                 );
+                let notes = updates::release_notes(&release);
                 on_ui(&weak, move |win| {
                     let update_line = format!(
                         "Update available: {}. The installer is checksum-verified before it runs.",
                         release.tag
                     );
                     win.set_update_status(update_line.into());
+                    win.set_update_notes(notes.into());
                     if !win.get_is_running() {
                         win.set_status_kind(StatusKind::Info);
                         win.set_status_text(status_line.into());
@@ -2001,16 +3146,40 @@ mod tests {
 
     #[test]
     fn safe_sync_options_never_overwrite_by_default() {
-        let safe = sync_job_options(false);
+        let cfg = AppConfig::default();
+        let safe = sync_job_options(&cfg, false);
         assert_eq!(safe.save_mode, Some(SaveMode::SameFolder));
         assert_eq!(safe.suffix.as_deref(), Some(".synced"));
         assert_eq!(safe.add_tool_prefix, Some(false));
         assert!(safe.explicit_output.is_none());
 
-        let overwrite = sync_job_options(true);
+        let overwrite = sync_job_options(&cfg, true);
         assert_eq!(overwrite.save_mode, Some(SaveMode::OverwriteInput));
         assert_eq!(overwrite.suffix.as_deref(), Some(""));
         assert_eq!(overwrite.add_tool_prefix, Some(false));
+
+        let remembered = AppConfig {
+            save_mode: SaveMode::DestinationFolder,
+            destination_folder: Some("D:\\Subtitles".into()),
+            ..Default::default()
+        };
+        let destination = sync_job_options(&remembered, false);
+        assert_eq!(destination.save_mode, Some(SaveMode::DestinationFolder));
+        assert_eq!(
+            destination.destination_folder.as_deref(),
+            Some("D:\\Subtitles")
+        );
+        assert_eq!(destination.suffix.as_deref(), Some(".synced"));
+
+        let blank = AppConfig {
+            save_mode: SaveMode::DestinationFolder,
+            destination_folder: Some("   ".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            sync_job_options(&blank, false).save_mode,
+            Some(SaveMode::SameFolder)
+        );
     }
 
     #[test]
@@ -2038,7 +3207,7 @@ mod tests {
             &reference,
             &subtitle,
             None,
-            &sync_job_options(false),
+            &sync_job_options(&AppConfig::default(), false),
             &cancel,
             None,
         );
@@ -2052,6 +3221,66 @@ mod tests {
             assert_ne!(job.output_path, subtitle);
             assert_eq!(std::fs::read(&subtitle).unwrap(), before);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recognizes_sup_as_subtitle_extension() {
+        assert!(is_subtitle_extension(Path::new("movie.sup")));
+        assert!(is_subtitle_extension(Path::new("movie.IDX")));
+        assert!(is_subtitle_extension(Path::new("movie.srt")));
+        assert!(!is_subtitle_extension(Path::new("movie.mkv")));
+    }
+
+    #[test]
+    fn drift_presets_cover_common_fps_pairs() {
+        let f_23976_to_25 = drift_preset_factor("23.976 → 25 fps").unwrap();
+        assert!((f_23976_to_25 - 23.976 / 25.0).abs() < 1e-6);
+        let f_23976_to_24 = drift_preset_factor("23.976 → 24 fps").unwrap();
+        assert!((f_23976_to_24 - 23.976 / 24.0).abs() < 1e-6);
+        assert!(drift_preset_factor("24 → 23.976 fps").is_some());
+        assert!(drift_preset_factor("unknown").is_none());
+    }
+
+    #[test]
+    fn valid_recent_items_skips_incomplete_entries() {
+        let cfg = AppConfig {
+            recent_files: vec![
+                RecentItem {
+                    reference: String::new(),
+                    subtitle: "bad.srt".into(),
+                },
+                RecentItem {
+                    reference: "movie.mkv".into(),
+                    subtitle: "movie.srt".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let valid = valid_recent_items(&cfg);
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].subtitle, "movie.srt");
+        assert_eq!(recent_rows_from(&cfg).len(), 1);
+    }
+
+    #[test]
+    fn post_sync_repair_supports_strip_hi_without_full_repair() {
+        let dir =
+            std::env::temp_dir().join(format!("subsync-desktop-strip-hi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.srt");
+        std::fs::write(&path, "1\n00:00:01,000 --> 00:00:01,200\n[music] Hello\n").unwrap();
+
+        let (note, warning) = post_sync_repair(&path, false, true);
+        assert!(warning.is_none());
+        assert!(note.contains("1 HI tags"));
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("[music]"));
+        assert!(content.contains("Hello"));
+        // Short duration was left alone since full repair was disabled.
+        assert!(content.contains("00:00:01,000 --> 00:00:01,200"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4759,6 +4759,7 @@ dependencies = [
  "subsync-core",
  "subsync-engines",
  "subsync-jobs",
+ "subsync-media",
  "subsync-platform",
  "subsync-subtitle",
  "subsync-synchronization",

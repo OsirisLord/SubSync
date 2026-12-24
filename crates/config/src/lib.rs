@@ -28,11 +28,24 @@ pub enum ConfigError {
     InvalidConfig(String),
 }
 
+/// One recently processed reference/subtitle pair shown on the desktop home
+/// screen so a previous job can be reopened with a single click.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentItem {
+    /// Reference video, audio, or subtitle path.
+    pub reference: String,
+    /// Subtitle path that was synchronized.
+    pub subtitle: String,
+}
+
 /// Persistent application settings.
 /// JSON keys follow the legacy `AutoSubSync` config names for compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Recently used reference/subtitle pairs (desktop recents list).
+    pub recent_files: Vec<RecentItem>,
     /// UI language/locale (legacy key; desktop UI currently renders English).
     pub language: String,
     /// Persist GUI setting changes immediately (legacy key).
@@ -254,6 +267,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            recent_files: Vec::new(),
             language: "en_US".into(),
             remember_changes: true,
             batch_mode: false,
@@ -629,6 +643,7 @@ mod tests {
     fn default_config_exposes_all_legacy_keys() {
         let raw = AppConfig::default_raw();
         for key in [
+            "recent_files",
             "language",
             "sync_tool",
             "automatic_save_location",
