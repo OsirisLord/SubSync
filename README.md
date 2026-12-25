@@ -190,7 +190,7 @@ Status can also be checked from a terminal:
 
 ```powershell
 subsync-updater.exe --version
-subsync-updater.exe check --current-version 0.1.2
+subsync-updater.exe check --current-version 0.1.3
 ```
 
 ## Troubleshooting

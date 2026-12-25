@@ -10,7 +10,7 @@ WinGet manifest schema `1.28.0` with matching YAML language-server schema header
 ## Generate and validate locally
 
 ```powershell
-$version = "0.1.2"
+$version = "0.1.3"
 $installer = "dist/SubSync-$version-windows-x64-setup.exe"
 $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash
 & .\packaging\winget\New-Manifest.ps1 `
@@ -41,7 +41,7 @@ files from the GitHub Release into a folder):
 
 ```powershell
 wingetcreate submit `
-  --prtitle "New package: OsirisLord.SubSync version 0.1.2" `
+  --prtitle "New package: OsirisLord.SubSync version 0.1.3" `
   --token <GITHUB_PAT> `
   dist/winget
 ```

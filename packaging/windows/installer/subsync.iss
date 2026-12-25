@@ -6,7 +6,7 @@
 ; Pass /DMyAppVersion=<semver> (without leading "v") when invoking ISCC.
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #endif
 
 ; `cargo build --release --target x86_64-pc-windows-gnu` writes to

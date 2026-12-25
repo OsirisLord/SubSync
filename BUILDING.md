@@ -87,13 +87,13 @@ cargo install --locked --features cli cargo-about
 cargo about generate about.hbs -o THIRD_PARTY_LICENSES
 # Use the ISCC.exe path for your installed Inno Setup version (6 or 7):
 & "C:\Program Files\Inno Setup 7\ISCC.exe" `
-  "/DMyAppVersion=0.1.2" packaging\windows\installer\subsync.iss
+  "/DMyAppVersion=0.1.3" packaging\windows\installer\subsync.iss
 ```
 
 The script reads `target\x86_64-pc-windows-gnu\release\` by default. Pass
 `"/DMyReleaseDir=<path>"` if the binaries were built into another directory.
 
-The installer is written to `dist\SubSync-0.1.2-windows-x64-setup.exe`.
+The installer is written to `dist\SubSync-0.1.3-windows-x64-setup.exe`.
 
 ## Brand icon assets
 

@@ -3,7 +3,7 @@
 All notable changes to SubSync are listed here. Versions follow
 `MAJOR.MINOR.PATCH` and releases are published from matching `v`-prefixed tags.
 
-## Unreleased
+## 0.1.3 - 2026-12-26
 
 ### New
 
@@ -81,6 +81,8 @@ All notable changes to SubSync are listed here. Versions follow
   and ADR-004/ADR-006 now document the `x86_64-pc-windows-gnu` workflow,
   LLVM-MinGW runtime-library requirement, updater flow, signing status, and
   WinGet limitation consistently.
+- Bumped the workspace version to `0.1.3` and synchronized packaging defaults
+  and documentation examples.
 
 ### Removed
 
