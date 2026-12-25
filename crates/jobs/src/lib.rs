@@ -543,9 +543,13 @@ pub fn execute_sync(
     }
 
     // Audio-only references are wrapped into an audio-only .mp4 next to them
-    // (remux first, AAC re-encode fallback) because sync tools expect a container.
+    // (remux first, AAC re-encode fallback) only when the built-in Rust
+    // decoder cannot read them directly; this keeps common audio codecs working
+    // without `ffmpeg`.
     let mut effective_reference = reference.to_path_buf();
-    if classify_reference(&effective_reference) == ReferenceKind::Audio {
+    if classify_reference(&effective_reference) == ReferenceKind::Audio
+        && !subsync_synchronization::subsync_media::has_native_audio_track(&effective_reference)
+    {
         if let Some(tx) = progress {
             let _ = tx.send(ProgressEvent::Log {
                 line: format!(

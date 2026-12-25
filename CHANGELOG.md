@@ -21,10 +21,23 @@ All notable changes to SubSync are listed here. Versions follow
   Advanced, recent files on the empty state, remembered destination folder,
   **Open folder** after sync, Batch `--repair` / `--strip-hi` checkboxes, and
   release notes in the **About** updater view.
-- **CI security & signing readiness:** added a non-breaking `security-audit`
-  job running `cargo-deny` (licenses against `deny.toml` and RustSec
-  advisories) and optional Authenticode signing in `ci.yml` gated on
-  `WINDOWS_SIGN_PFX_BASE64` / `WINDOWS_SIGN_PFX_PASSWORD`.
+- **Native audio decoding:** added Symphonia-based PCM decoding (MP3,
+  AAC/M4A/MP4, FLAC, WAV, Ogg Vorbis, ALAC, and MKV with those codecs) with
+  streaming mono 16 kHz resampling and cancellation. Common audio references
+  now sync without `ffmpeg`; unsupported codecs still fall back to `ffmpeg`
+  with a clear error when it is missing.
+- **Reference-aware engines:** engine availability is evaluated for the
+  selected reference kind, so subtitle-to-subtitle sync works without `ffmpeg`
+  while audio/embedded workflows report their exact requirements.
+- **In-app update download progress:** **Install update** now downloads the
+  stable installer inside the desktop app with byte progress, verifies the
+  SHA-256 before hand-off, and passes the verified installer to the updater.
+- **Controlled updater feed tests:** updater tests now run a local HTTP feed to
+  verify progress reporting, checksum verification, and tampered-installer
+  rejection without publishing a public test release.
+- **Brand refresh and funding:** flattened the SubSync mark and added a
+  matching wordmark; the checked-in PNG and `.ico` share the same geometry.
+  Added `.github/FUNDING.yml` for the verified GitHub Sponsors listing.
 
 ### Improved
 
@@ -33,16 +46,54 @@ All notable changes to SubSync are listed here. Versions follow
   install, marked `subsync-updater.exe` with `restartreplace`, added installer
   PE version metadata and URLs, and added `[UninstallDelete]` cleanup for
   `.subsync-update.lock`.
+- **Windows toolchain:** standardized on Rust's `x86_64-pc-windows-gnu` target
+  with the pinned LLVM-MinGW `20261215` toolchain, documenting the
+  `LIBRARY_PATH` setting needed for the Windows-GNU runtime archives that
+  LLVM-MinGW does not bundle. The Inno Setup script defaults to
+  `target\x86_64-pc-windows-gnu\release` and still accepts `MyReleaseDir`.
 - **WinGet packaging:** added `/CLOSEAPPLICATIONS`, `UpgradeBehavior`, and
   `AppsAndFeaturesEntries` to `New-Manifest.ps1`, switched manifest writes to
   BOM-free UTF-8, and documented exact `wingetcreate submit` / `update`
   commands in `packaging/winget/README.md`.
+- **Release workflow:** tag builds verify `Cargo.toml`, package and optionally
+  sign artifacts, generate SHA-256 files, self-validate WinGet manifests
+  (including identity, version, URL, architecture, hash, and silent switches),
+  and smoke-test the installed application and uninstaller.
+
+### Fixed
+
+- **Windows CI without `ffmpeg`:** subtitle-reference sync no longer reports
+  the native `ffsubsync` engine as unavailable on runners that lack `ffmpeg`,
+  fixing the `batch_repair_flag_cleans_synced_output` failure.
+- **Audio-reference MP4 conversion:** MP4/AAC audio references that decode
+  natively skip the unnecessary `ffmpeg` pre-conversion step.
+- **Native AAC track selection:** symphonia reports AAC channel metadata in
+  `extra_data` for MP4/M4A and in `channel_layout` for MKV instead of
+  `channels`; the native decoder now accepts those tracks, with checked-in
+  AAC-LC M4A/MKV fixtures and regression tests.
+
+### Changed
+
+- The updater CLI accepts `--installer <path>` so the desktop app and updater
+  share one verified installer hand-off. The desktop reports download/verify
+  state through dedicated update progress properties.
+- README, BUILDING, CONTRIBUTING, TESTING, TESTING_PLAN, SECURITY, QA_REPORT,
+  and ADR-004/ADR-006 now document the `x86_64-pc-windows-gnu` workflow,
+  LLVM-MinGW runtime-library requirement, updater flow, signing status, and
+  WinGet limitation consistently.
+
+### Removed
+
+- Active `x86_64-pc-windows-gnullvm` build configuration and documentation
+  references (Rust crates named `windows_*_gnullvm` in `Cargo.lock` remain
+  transitive third-party packages).
 
 ### Notes
 
-- Full post-merge workspace suite verified at **167 passed, 0 failed** on
-  `x86_64-pc-windows-gnullvm` (`cargo fmt`, `cargo clippy -D warnings`, and
-  `cargo test --workspace --locked` all exit `0`).
+- Workspace gates are run with `x86_64-pc-windows-gnu`; see `QA_REPORT.md` for
+  the dated command results and known external limitations (unsigned releases,
+  WinGet not yet merged into `microsoft/winget-pkgs`, and manual installer/VM
+  checks).
 - Linux/macOS native CLI binaries remain a stretch goal, not a release promise
   (Debian Bookworm Docker CLI images are validated in CI).
 

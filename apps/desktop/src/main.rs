@@ -1209,6 +1209,18 @@ fn apply_qa_preview(win: &MainWindow) {
             .into(),
         );
     }
+    if std::env::var("SUBSYNC_QA_UPDATE_DOWNLOAD").is_ok_and(|value| value == "1") {
+        win.set_show_about(true);
+        win.set_update_busy(true);
+        win.set_update_progress(0.42);
+        win.set_update_status("Downloading SubSync v0.2.0: 4.4 / 10.5 MB (42%)".into());
+        win.set_update_notes(
+            updates::format_update_notes(
+                "Highlights\n- In-app download progress and checksum verification\n- Built-in audio decoding without FFmpeg",
+            )
+            .into(),
+        );
+    }
     if std::env::var("SUBSYNC_QA_BATCH_OPTIONS").is_ok_and(|value| value == "1") {
         win.set_batch_repair(true);
         win.set_batch_strip_hi(true);
@@ -1304,6 +1316,13 @@ fn apply_qa_preview(win: &MainWindow) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("{VERSION}");
+        return Ok(());
+    }
     let config_path = AppConfig::config_path().ok();
     let config_exists = config_path.as_deref().is_some_and(Path::exists);
     let mut initial_config = config_path
@@ -1703,25 +1722,119 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_install_update(move || {
             let Some(win) = weak.upgrade() else { return };
-            match updates::launch_updater(VERSION) {
-                Ok(()) => {
-                    set_status(
-                        &win,
-                        StatusKind::Info,
-                        "Starting the verified installer. SubSync will restart after installation...",
-                    );
-                    push_log(
-                        &win,
-                        "The updater will download and verify the installer before replacing the application.",
-                    );
-                    std::process::exit(0);
-                }
-                Err(err) => {
-                    let text = format!("Could not start update: {err}");
-                    win.set_update_status(text.clone().into());
-                    push_log(&win, &text);
-                }
+            if win.get_update_busy() {
+                return;
             }
+            win.set_update_busy(true);
+            win.set_update_progress(0.0);
+            win.set_update_status("Checking for updates...".into());
+            let weak = weak.clone();
+            let current = VERSION.to_string();
+            thread::spawn(move || {
+                let release = match updates::fetch_latest_release() {
+                    Ok(release) => release,
+                    Err(err) => {
+                        on_ui(&weak, move |win| {
+                            win.set_update_busy(false);
+                            win.set_update_progress(0.0);
+                            let text = format!("Could not check for updates: {err}");
+                            win.set_update_status(text.clone().into());
+                            push_log(win, &text);
+                        });
+                        return;
+                    }
+                };
+                if !updates::is_newer(&release.tag, &current) {
+                    on_ui(&weak, move |win| {
+                        win.set_update_busy(false);
+                        win.set_update_progress(0.0);
+                        win.set_update_status(format!("You are up to date ({current}).").into());
+                    });
+                    return;
+                }
+                let tag = release.tag.clone();
+                let advertised_total = updates::installer_size(&release);
+                on_ui(&weak, {
+                    let tag = tag.clone();
+                    move |win| {
+                        win.set_update_status(format!("Downloading SubSync {tag}...").into());
+                    }
+                });
+                let weak_progress = weak.clone();
+                let tag_progress = tag.clone();
+                let installer = match updates::download_update(&release, move |downloaded, asset_total| {
+                    let total = if asset_total > 0 {
+                        asset_total
+                    } else {
+                        advertised_total
+                    };
+                    let fraction = if total > 0 {
+                        (downloaded.min(total) as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let megabytes = downloaded as f64 / (1024.0 * 1024.0);
+                    let label = if total > 0 {
+                        format!(
+                            "Downloading SubSync {tag_progress}: {megabytes:.1} / {:.1} MB ({}%)",
+                            total as f64 / (1024.0 * 1024.0),
+                            (fraction * 100.0).round() as u32
+                        )
+                    } else {
+                        format!("Downloading SubSync {tag_progress}: {megabytes:.1} MB")
+                    };
+                    on_ui(&weak_progress, move |win| {
+                        win.set_update_progress(fraction);
+                        win.set_update_status(label.into());
+                    });
+                }) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        on_ui(&weak, move |win| {
+                            win.set_update_busy(false);
+                            win.set_update_progress(0.0);
+                            let text = format!("Update failed: {err}");
+                            win.set_update_status(text.clone().into());
+                            push_log(win, &text);
+                        });
+                        return;
+                    }
+                };
+                on_ui(&weak, {
+                    let tag = tag.clone();
+                    move |win| {
+                        win.set_update_progress(1.0);
+                        win.set_update_status(format!(
+                            "Checksum verified. Starting the SubSync {tag} installer..."
+                        ).into());
+                    }
+                });
+                match updates::launch_updater(&current, Some(&installer)) {
+                    Ok(()) => {
+                        on_ui(&weak, |win| {
+                            set_status(
+                                win,
+                                StatusKind::Info,
+                                "Installing the verified update. SubSync will restart automatically...",
+                            );
+                            push_log(
+                                win,
+                                "The verified installer will now run; SubSync will reopen after installation.",
+                            );
+                        });
+                        std::process::exit(0);
+                    }
+                    Err(err) => {
+                        on_ui(&weak, move |win| {
+                            win.set_update_busy(false);
+                            win.set_update_progress(0.0);
+                            let text = format!("Could not start update: {err}");
+                            win.set_update_status(text.clone().into());
+                            push_log(win, &text);
+                        });
+                    }
+                }
+            });
         });
     }
 

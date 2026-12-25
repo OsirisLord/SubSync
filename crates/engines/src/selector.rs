@@ -50,6 +50,9 @@ pub fn select_engines(
             None => {
                 fatal_reason = Some(format!("Unknown sync tool: {ov}"));
             }
+            Some(engine) if !engine.capabilities().supports(ref_kind) => {
+                override_dropped = true;
+            }
             Some(engine) if !engine.is_available() => {
                 // Legacy `run_sync` gates executable presence and fails with
                 // `NO_EXECUTABLE_FOUND` instead of silently changing tools.
@@ -58,8 +61,12 @@ pub fn select_engines(
                     platform_os_name()
                 ));
             }
-            Some(engine) if !engine.capabilities().supports(ref_kind) => {
-                override_dropped = true;
+            Some(engine) if !engine.is_available_for(ref_kind) => {
+                fatal_reason = Some(format!(
+                    "No executable found for {ov} on {} ({})",
+                    platform_os_name(),
+                    engine.availability_detail()
+                ));
             }
             Some(_) => chosen.push(ov),
         }
@@ -72,7 +79,7 @@ pub fn select_engines(
             }
             if engines
                 .iter()
-                .any(|e| e.id() == *id && e.is_available() && e.capabilities().supports(ref_kind))
+                .any(|e| e.id() == *id && e.is_available_for(ref_kind))
             {
                 chosen.push(*id);
             }
@@ -127,6 +134,69 @@ mod tests {
     use crate::traits::{EngineCapabilities, EngineError, SyncRequest};
     use std::sync::atomic::AtomicBool;
     use subsync_core::SyncOutcome;
+
+    struct RefAwareMockEngine {
+        id: EngineId,
+        available_for_audio: bool,
+        caps: EngineCapabilities,
+    }
+
+    impl SyncEngine for RefAwareMockEngine {
+        fn id(&self) -> EngineId {
+            self.id
+        }
+        fn stage(&self) -> &'static str {
+            "mock-ref-aware"
+        }
+        fn capabilities(&self) -> EngineCapabilities {
+            self.caps
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn availability_detail(&self) -> String {
+            "audio codec needs ffmpeg".into()
+        }
+        fn is_available_for(&self, ref_kind: ReferenceKind) -> bool {
+            match ref_kind {
+                ReferenceKind::Audio | ReferenceKind::Video => self.available_for_audio,
+                ReferenceKind::Subtitle => self.caps.supports_subtitle_ref,
+            }
+        }
+        fn synchronize(
+            &self,
+            _r: &SyncRequest,
+            _c: &AtomicBool,
+        ) -> Result<SyncOutcome, EngineError> {
+            Err(EngineError::Cancelled)
+        }
+    }
+
+    #[test]
+    fn reference_aware_availability_keeps_subtitle_sync_without_audio_tools() {
+        let native = RefAwareMockEngine {
+            id: EngineId::Ffsubsync,
+            available_for_audio: false,
+            caps: EngineCapabilities {
+                supports_video_ref: true,
+                supports_audio_ref: true,
+                supports_subtitle_ref: true,
+                supports_framerate_search: true,
+            },
+        };
+        let list: [&dyn SyncEngine; 1] = [&native];
+
+        let subtitle_plan = select_engines(&list, ReferenceKind::Subtitle, None);
+        assert_eq!(subtitle_plan.order, vec![EngineId::Ffsubsync]);
+
+        let audio_plan = select_engines(&list, ReferenceKind::Audio, None);
+        assert!(audio_plan.order.is_empty());
+
+        // An explicit audio override still fails honestly instead of silently switching.
+        let override_plan = select_engines(&list, ReferenceKind::Audio, Some(EngineId::Ffsubsync));
+        assert!(override_plan.order.is_empty());
+        assert!(override_plan.rationale.contains("audio codec needs ffmpeg"));
+    }
 
     struct MockEngine {
         id: EngineId,

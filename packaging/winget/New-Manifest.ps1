@@ -89,5 +89,25 @@ $required = @("OsirisLord.SubSync.yaml", "OsirisLord.SubSync.locale.en-US.yaml",
 foreach ($file in $required) {
     $path = Join-Path $OutputDirectory $file
     if (-not (Test-Path -LiteralPath $path)) { throw "Manifest was not generated: $path" }
+    if ((Get-Item -LiteralPath $path).Length -eq 0) { throw "Manifest is empty: $path" }
 }
-Write-Host "Generated WinGet manifests in $OutputDirectory"
+
+# Self-validate the generated identity, version, URL, architecture, hash and
+# silent-install switches before the manifests are handed to `winget validate`.
+$versionText = Get-Content -Raw -LiteralPath (Join-Path $OutputDirectory "OsirisLord.SubSync.yaml")
+if ($versionText -notmatch "(?m)^PackageIdentifier: OsirisLord\.SubSync\r?$") { throw "Version manifest package identity mismatch" }
+if ($versionText -notmatch "(?m)^PackageVersion: $([regex]::Escape($Version))\r?$") { throw "Version manifest version mismatch" }
+$installerText = Get-Content -Raw -LiteralPath (Join-Path $OutputDirectory "OsirisLord.SubSync.installer.yaml")
+foreach ($needle in @(
+    "PackageIdentifier: OsirisLord.SubSync",
+    "PackageVersion: $Version",
+    "InstallerType: inno",
+    "UpgradeBehavior: install",
+    "Architecture: x64",
+    "InstallerUrl: $InstallerUrl",
+    "InstallerSha256: $InstallerSha256",
+    "Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS"
+)) {
+    if (-not $installerText.Contains($needle)) { throw "Installer manifest is missing expected entry: $needle" }
+}
+Write-Host "Generated and self-validated WinGet manifests for OsirisLord.SubSync $Version in $OutputDirectory"

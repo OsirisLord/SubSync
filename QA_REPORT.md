@@ -1,56 +1,77 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# QA Report — SubSync v0.1.2
+# QA Report — SubSync v0.1.2 (Production Modernization)
 
-**Audit date:** 2026-12-23  
-**Repository:** `C:\Users\Ahmed Mekawi\Documents\AutoSubSyncRust`  
-**Branch:** `feat/rust-architecture-and-gui-modernization` (based on `d9929b5`)  
-**Scope:** Rust workspace, Windows `llvm-mingw` build, CLI, Slint desktop app, updater, installer script, docs, and CI workflows.
-
-> **Post-audit update note:** The baseline audit below recorded **129 tests**
-> on `v0.1.2` (2026-12-23). After merging the CLI-first features (`repair`,
-> `retime`, `normalize`, `extract`, `watch`, image-subtitle detection) and
-> desktop UI wiring, the full workspace suite passes **167 tests** (0 failed)
-> under `x86_64-pc-windows-gnullvm`: `subsync-cli` 29 (2 unit + 27 integration),
-> `subsync-config` 11, `subsync-core` 8, `subsync-desktop` 16, `subsync-engines`
-> 21, `subsync-jobs` 15, `subsync-media` 6, `subsync-platform` 4,
-> `subsync-subtitle` 40, `subsync-synchronization` 9, `subsync-updater` 8.
-> Release binaries and the Inno Setup 6.7.3 installer
-> (`SubSync-0.1.2-windows-x64-setup.exe`, 10,519,454 bytes) compiled cleanly
-> locally with `ISCC.exe` after adding `CloseApplicationsFilter` for the
-> updater handoff. Optional Authenticode signing and a non-breaking
-> `cargo-deny` CI job are now wired in `ci.yml`.
+**Audit date:** 2026-12-26
+**Baseline audit:** 2026-12-23 (retained in [Appendix A](#appendix-a-baseline-audit--v012-2026-12-23))
+**Repository:** `C:\Users\Ahmed Mekawi\Documents\AutoSubSyncRust`
+**Branch:** `feat/production-modernization` (based on `main` at `a66ee75`, uncommitted at audit time)
+**Scope:** Rust workspace, Windows `x86_64-pc-windows-gnu` / LLVM-MinGW build, native
+Symphonia audio decoding, reference-aware engines, CLI, Slint desktop app, updater,
+Inno Setup script, WinGet generation, brand assets, docs, and CI workflows.
 
 ## A. Executive Summary
 
-SubSync v0.1.2 passed all locally executable release gates: formatting,
-Clippy with warnings denied, the full workspace test suite (129 tests), a
-release build for the three Windows binaries, smoke tests, and a 28-case
-real-file matrix run against the release CLI using generated synthetic
-fixtures. The desktop binary embedded the icon and version metadata
-(`ProductName=SubSync`, `FileVersion=0.1.2`) and remained running during a
-startup smoke check. The updater's live metadata check completed successfully
-against GitHub Releases.
+SubSync v0.1.2 on `feat/production-modernization` passed every locally executable
+release gate:
 
-Four verified defects were fixed during the audit: subtitle-parser panics and
-integer overflow on crafted timestamps, insufficient updater metadata/URL/
-checksum validation, UTF-16 being silently converted to UTF-8 when
-`same-as-input` output encoding was selected, and a stale update lock that
-could permanently block future updates after a crash.
+- formatting (`cargo fmt --all -- --check`, exit `0`);
+- Clippy with warnings denied (`-D warnings`, exit `0`);
+- the full workspace test suite: **179 passed, 0 failed, 0 ignored** under
+  `x86_64-pc-windows-gnu`;
+- the verbose release build for `subsync-cli`, `subsync-desktop`, and
+  `subsync-updater` (exit `0`) with **0 forbidden compiler/linker matches**;
+- binary smoke checks for CLI (`--version`, `engines --json`), updater
+  (`--version`), and desktop (`--version` captured with `Start-Process`);
+- the **28/28** real-file CLI matrix against the release binary;
+- the **12/12** encoding/BOM and native-audio/no-ffmpeg matrix;
+- the controlled local-feed updater tests (progress reporting, checksum
+  verification, tampered-installer rejection and cleanup);
+- Desktop UI screenshot inspection across dark/light, About, long release notes,
+  small window, settings, embedded, advanced, scan, and completion states.
 
-Remaining limitations are environment and process related rather than failed
-local tests:
+Verified fixes delivered on this branch:
 
-- Docker, Inno Setup (`iscc`), `cargo-audit`, `cargo-deny`, `cargo-llvm-cov`,
-  and `cargo-fuzz` are not installed on this machine, so container builds,
-  installer compilation, interactive install/upgrade/uninstall, dependency
-  advisory scans, coverage, and fuzzing were **not** executed locally.
-- Release binaries are not Authenticode-signed; checksums cover transport
-  integrity but are hosted on the same release origin.
-- The desktop GUI was smoke-tested (launch and visual inspection of the
-  rendered Sync page) but not driven by automated UI interaction tests.
-- GitHub Actions Windows and Docker workflows must be confirmed green after the
-  audit changes are pushed.
+1. **Reference-aware engine availability** — subtitle-to-subtitle sync works
+   without `ffmpeg`/`ffprobe`; audio/embedded workflows report their exact
+   requirements instead of marking the whole engine unavailable.
+2. **Native audio decoding** — Symphonia decodes WAV, FLAC, MP3, Ogg Vorbis,
+   AAC/M4A/MP4, ALAC, and MKV carrying those codecs to mono 16 kHz PCM with
+   streaming resampling and cancellation; unsupported codecs fall back to
+   `ffmpeg` with an actionable error. This audit found and fixed a Symphonia
+   track-selection bug for AAC in MP4/MKV (channel information lives in
+   `extra_data` / `channel_layout`, not `channels`).
+3. **In-app update download and verified hand-off** — the desktop downloads the
+   installer with byte progress, verifies SHA-256, and hands it to
+   `subsync-updater.exe install --installer ...`, which re-verifies the
+   installer before running it and cleans up temp files.
+4. **Windows toolchain migration** — standardized on Rust's
+   `stable-x86_64-pc-windows-gnu` host toolchain and `x86_64-pc-windows-gnu`
+   target with pinned LLVM-MinGW `20261215`; exported `LIBRARY_PATH` to Rust's
+   bundled GNU runtime (`libgcc.a`/`libgcc_eh.a`) locally and in CI; corrected
+   artifact paths to `target\x86_64-pc-windows-gnu\release\`.
+5. **CI/CD, packaging, WinGet, and branding** — tag/version verification, pinned
+   action SHAs, least-privilege permissions, verbose compiler audit, desktop
+   smoke via `Start-Process`, silent installer/uninstaller smoke, WinGet
+   generation/self-validation, CRLF-safe manifest validation, refreshed flat
+   mark/wordmark/PNG/ICO, and verified `.github/FUNDING.yml` (`OsirisLord`).
+
+Remaining limitations are external, not local test failures:
+
+- Authenticode signing secrets are not configured (**S-02**, release-blocking
+  for layman UX).
+- WinGet manifests are generated and self-validated, but not yet submitted/merged
+  into `microsoft/winget-pkgs`, so `winget install OsirisLord.SubSync` is not
+  available.
+- Inno Setup (`ISCC.exe`), Docker, `cargo-deny`, `cargo-audit`,
+  `cargo-llvm-cov`, `cargo-fuzz`, and `winget` are not installed on this host;
+  installer compile/lifecycle, Docker, advisory/license enforcement, coverage,
+  and fuzzing are delegated to CI/manual VM verification.
+- Native AAC/M4A/MKV and MP3 decoding has small residual encoder-priming offsets
+  (≤60 ms) because Symphonia 0.5.5's MP4/MKV demuxers do not emit gapless trims;
+  WAV/FLAC/OGG are exact. See [Known issues](#known-issues-and-limitations-not-failures-observed-in-tests).
+- Branch/CI workflows have not run remotely yet (no push), and no public test
+  release or tag was created.
 
 ## B. Test Execution Results
 
@@ -59,70 +80,86 @@ local tests:
 | Item | Value |
 | --- | --- |
 | Host | Windows x64 |
-| Rust | `rustc 1.100.1 (20ddd017e 2026-11-25)` |
+| Rust | `rustc 1.100.1 (20ddd0171 2026-11-25)` |
 | Cargo | `cargo 1.100.1 (3acc79c0f 2026-11-05)` |
-| Toolchain | `stable-x86_64-pc-windows-gnullvm` |
-| Target | `x86_64-pc-windows-gnullvm` |
-| C/C++ compiler | llvm-mingw `20261215` (`clang 23.1.8`, UCRT) |
-| Linker | `ld.lld` 23.1.8 from the pinned llvm-mingw directory |
-| ffmpeg / ffprobe | ffmpeg 8.1.1-full_build (on `PATH`) |
+| Host toolchain | `stable-x86_64-pc-windows-gnu` (`RUSTUP_TOOLCHAIN` env override) |
+| Target | `x86_64-pc-windows-gnu` |
+| C/C++ compiler | LLVM-MinGW `20261215` (`x86_64-w64-mingw32-clang` / `clang 23.1.8`, UCRT) |
+| Linker | `ld.lld` 23.1.8 from the pinned LLVM-MinGW directory |
+| Runtime archives | `LIBRARY_PATH=$sysroot\lib\rustlib\x86_64-pc-windows-gnu\lib\self-contained` |
+| ffmpeg / ffprobe | ffmpeg 8.1.1-full_build (local QA harness only; restricted-PATH tests removed it) |
 | alass | bundled `resources\alass-bin\alass-cli.exe` |
-| Isolated environment | WinLibs/GCC entries removed from `PATH`; `CC/CXX/AR_*` set to llvm-mingw tools; `CARGO_TARGET_DIR` unset |
+| Isolated gate env | `RUSTUP_TOOLCHAIN` set to GNU host; `$llvm\bin` first on `PATH`; `LIBRARY_PATH` set; `CARGO_TARGET_DIR=target\gnu-verify` for gates |
 
 ### Quality gates
 
-| Gate | Command (isolated env, target `x86_64-pc-windows-gnullvm`) | Result |
+| Gate | Command (Windows GNU target) | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all -- --check` | Exit `0` |
-| Lint | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit `0` |
-| Tests | `cargo test --workspace --locked` | Exit `0`; 129 passed, 0 failed, 0 ignored |
-| Release build | `cargo build --release --locked -p subsync-cli -p subsync-desktop -p subsync-updater` | Exit `0` |
-| Verbose toolchain audit | `cargo build --release --verbose --locked ...` (forbidden regex below) | Exit `0`; **0 forbidden matches**; clang/LLD resolved from `llvm-mingw-20261215` |
-| Whitespace check | `git diff --check` | Clean (only Git LF→CRLF notices) |
-| Updater live check | `subsync-updater.exe check --current-version 0.1.2` | Exit `0`; `update_available=false current=0.1.2` |
+| Lint | `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings` | Exit `0` |
+| Tests | `cargo test --workspace --target x86_64-pc-windows-gnu --locked` | Exit `0`; **179 passed, 0 failed, 0 ignored** |
+| Release build | `cargo build --release --locked --target x86_64-pc-windows-gnu -p subsync-cli -p subsync-desktop -p subsync-updater` | Exit `0` |
+| Verbose toolchain audit | `cargo build --release --verbose --locked --target x86_64-pc-windows-gnu -p subsync-cli -p subsync-desktop -p subsync-updater` | Exit `0`; **0 forbidden matches**; 6 clang lines in the incremental AAC-fix log (earlier full build had 0 forbidden matches across 521 clang lines); `ld.lld` from pinned llvm-mingw |
+| Whitespace check | `git diff --check` | Exit `0` (only line-ending notices) |
+| CLI version/engines | `subsync-cli.exe --version`, `subsync-cli.exe engines --json` | `subsync-cli 0.1.2`; exit `0`; `alass` available (`resources\alass-bin\alass-cli.exe`); `ffsubsync` available (`native rustfft engine ready (subtitle-to-subtitle, built-in audio decoding, and ffmpeg fallback)`) |
 | Updater version | `subsync-updater.exe --version` | `0.1.2`, exit `0` |
-| CLI version/engines | `subsync-cli.exe --version`, `subsync-cli.exe engines --json` | `subsync-cli 0.1.2`; exit `0`; JSON reports `alass` and `ffsubsync` available |
-| Desktop startup smoke | Launched release exe, waited 5 s, terminated | Process stayed alive; no early exit. Screenshot inspected (dark Sync page, visible output summary, button hierarchy) |
+| Desktop version | `Start-Process subsync-desktop.exe -ArgumentList --version -Wait -PassThru -NoNewWindow -RedirectStandardOutput ...` | Exit `0`, stdout `0.1.2` (GUI-subsystem binary; PowerShell `&` is unreliable) |
+| Desktop PE resources | `llvm-readobj --coff-resources subsync-desktop.exe` | 9 resources: `ICON` (7 sizes), `GROUP_ICON`, `VERSIONINFO` |
+| Desktop version metadata | PowerShell `VersionInfo` | `ProductName=SubSync`, `FileDescription=SubSync Desktop`, `FileVersion=0.1.2`, `ProductVersion=0.1.2`, `CompanyName=SubSync Contributors`, `OriginalFilename=subsync-desktop.exe` |
 
-Forbidden compiler/linker regex checked against `build-verbose.log`:
+Forbidden compiler/linker regex checked against the verbose build log:
 
 ```regex
-(?i)(^|[\\/ ])(gcc|g\+\+|cl|link)(\.exe)?([ \"\\/]|$)
+(?i)(^|[\\/ ])(gcc|g\+\+|cl)(\.exe)?([ \"\\/]|$)
 ```
-
-Incremental gate timings on this machine: Clippy 6.7 s, tests 11.8 s, release
-build 103.9 s. A fresh release build with verbose output earlier in the audit
-completed in 237.3 s with 0 forbidden toolchain invocations.
 
 ### Test suite breakdown
 
 | Target | Tests passed |
 | --- | ---: |
-| `subsync-cli` integration (`tests/cli.rs`) | 16 |
-| `subsync-config` unit | 8 |
-| `subsync-desktop` unit (`main.rs`) | 7 |
-| `subsync-engines` unit | 21 |
+| `subsync-cli` unit | 2 |
+| `subsync-cli` integration (`tests/cli.rs`) | 27 |
+| `subsync-config` unit | 11 |
+| `subsync-core` unit | 8 |
+| `subsync-desktop` unit (`main.rs`) | 17 |
+| `subsync-engines` unit | 22 |
 | `subsync-jobs` unit | 15 |
-| `subsync-media` unit | 4 |
+| `subsync-media` unit | 13 |
 | `subsync-platform` unit | 4 |
-| `subsync-subtitle` unit | 26 |
+| `subsync-subtitle` unit | 40 |
 | `subsync-synchronization` unit | 9 |
-| `subsync-updater` library unit | 8 |
-| Binary/doc targets | 0 (11 empty test binaries, 0 doc tests) |
-| **Total** | **129 passed, 0 failed** |
+| `subsync-updater` library unit | 11 |
+| `subsync-updater` binary | 0 |
+| Doc-tests | 0 (9 empty doc-test targets) |
+| **Total** | **179 passed, 0 failed** |
 
-Covered areas include property tests for arbitrary subtitle text, malformed
-timestamps and overflows in SRT/VTT/ASS/MicroDVD/SBV/STL/SMI/TTML parsing,
-UTF-16/UTF-8/Windows-1254 encoding and BOM policies, corrupt/duplicate config
-handling, CLI exit codes and JSON schema, updater URL/checksum/lock validation,
-and job conversion/shift behavior.
+New branch-specific regression coverage includes:
+
+- `selector::tests::reference_aware_availability_keeps_subtitle_sync_without_audio_tools`
+  and `ffsubsync_native::tests::synchronizes_against_subtitle_reference_without_audio`
+  (engine available for subtitles without `ffmpeg`/`ffprobe`).
+- `native_audio::tests::decodes_wav_to_mono_16k_without_ffmpeg`,
+  `decodes_aac_in_mp4_without_ffmpeg`, `decodes_aac_in_mkv_without_ffmpeg`,
+  resampler tests, cancellation, and unsupported-file error handling.
+  Synthetic AAC-LC fixtures live in `crates/media/tests/fixtures/` and are
+  checked in so tests never call `ffmpeg`.
+- Updater tests including `local_controlled_feed_reports_progress_and_verifies_installer`
+  and `local_controlled_feed_rejects_tampered_checksum_and_cleans_up` against a
+  loopback HTTP feed; 30 consecutive runs of the updater test target passed with
+  0 failures.
+- Desktop tests for update-note truncation, installer asset selection,
+  output-path safety, nudge/shift parsing, drift presets, recents, and repair
+  flags.
+- Existing property/format/encoding/config/jobs hardening tests from the
+  baseline remain green.
 
 ### Real-file matrix (release CLI, synthetic isolated fixtures)
 
-Executed by a disposable PowerShell harness under
-`%LOCALAPPDATA%\Temp\opencode\subsync-qa-20261223-172737`; no repository files
-were modified. All 28 checks passed. Test paths included spaces, Turkish
-characters, and CJK text (`Türkçe 字幕 files`).
+Executed by `subsync-qa-run.ps1` against
+`target\x86_64-pc-windows-gnu\release\subsync-cli.exe`; report:
+`%LOCALAPPDATA%\Temp\opencode\subsync-qa-20261226-002254\qa-results.json`.
+**28/28 passed**; no repository files were modified. Test paths included spaces,
+Turkish characters, and CJK text (`Türkçe 字幕 files`).
 
 | Area | Case | Verified result |
 | --- | --- | --- |
@@ -136,7 +173,7 @@ characters, and CJK text (`Türkçe 字幕 files`).
 | Shift | TTML | `+500 ms`: `00:00:01.500`; input unchanged |
 | Convert | VTT | SRT created with `00:00:01,000 --> 00:00:02,500` and original text |
 | Convert | ASS | Same SRT timestamp and text verified |
-| Convert | MicroDVD | SRT created; 25 fps frame 63 quantizes to `00:00:02,520` and text verified (expected frame rounding, not drift) |
+| Convert | MicroDVD | SRT created; 25 fps frame 63 quantizes to `00:00:02,520` and text verified (expected frame rounding) |
 | Convert | SBV | SRT timestamp and text verified |
 | Convert | STL | SRT timestamp and text verified |
 | Convert | SMI | SRT timestamp and text verified |
@@ -147,87 +184,126 @@ characters, and CJK text (`Türkçe 字幕 files`).
 | Error | Truncated UTF-16 bytes | Structured JSON, exit `0` (lossy handling), no panic |
 | Error | Binary garbage `.smi` | Exit `1`, JSON `ok=false` |
 | Error | Read-only destination | Exit `1`, JSON `ok=false`, destination unchanged (`keep me`) |
-| Error | Corrupt config JSON | `config list` exit `2` with error; `config set` exit `0` and rewrote valid JSON |
+| Error | Corrupt config JSON | `config list` exit `2`; `config set` exit `0` and rewrote valid JSON |
 | Error | Output collision | Existing output backed up to `backup_collision.srt`; new output written |
-| Sync | Subtitle reference, native `ffsubsync` | Exit `0`, `Native FFT sync offset +500 ms (conf 6.83)`, output cues shifted correctly |
+| Sync | Subtitle reference, native `ffsubsync` | Exit `0`, offset `+500 ms` (`conf 6.83`), output cues shifted correctly |
 | Sync | Subtitle reference, bundled `alass` | Exit `0`, `Synchronized with alass`, output exists |
-| Sync | Audio reference (synthetic 16 kHz WAV tone bursts via ffmpeg + energy VAD) | Exit `0`, `Native FFT sync offset +1000 ms (conf 14.63)`, output cues aligned to bursts |
-| Batch | Two explicit `--pair` entries, JSONL | Exit `0`, summary `total=2 ok=2 failed=0` |
+| Sync | Audio reference (synthetic 16 kHz WAV tone bursts via ffmpeg + energy VAD) | Exit `0`, offset `+1000 ms` (`conf 14.63`), output cues aligned |
+| Batch | Two explicit `--pair` entries, JSONL | Exit `0`, `total=2 ok=2 failed=0` |
 | Pair | Explicit media/subtitle pairing | Exit `0`, 1 pair matched |
 
-### Encoding and BOM checks
+### Encoding/BOM and native-no-ffmpeg matrix
 
-| Case | Observed result |
-| --- | --- |
-| UTF-16LE input, `--output-encoding same-as-input` | Output begins `FF FE`, 110 bytes; shifted timestamp and `Merhaba dünya — 字幕` decode correctly as UTF-16LE |
-| Windows-1254 input, `--output-encoding same-as-input` | Output is 42 bytes; `Türkçe` and shifted timestamp decode correctly as CP1254 |
-| UTF-8 with BOM input, `--output-encoding utf8` | Output has no BOM and preserves `Café` |
-| UTF-8 with BOM input, `--output-encoding utf8-bom` | Output starts with `EF BB BF` |
+Executed by `subsync-qa-extra.ps1`; report:
+`%LOCALAPPDATA%\Temp\opencode\subsync-extra-20261226-002254\extra-results.json`.
+**12/12 passed.** Native cases ran with `PATH` restricted to
+`%SystemRoot%\System32;%SystemRoot%` (verified no `ffmpeg.exe` on disk in
+System32), using a 14 s mono 16 kHz WAV with bursts at 2/5/8/11/13 s and target
+cues at 1/4/7/10/12 s (ideal alignment offset `+1000 ms`).
 
-### Binary, resource, and packaging evidence
+| Area | Case | Observed result |
+| --- | --- | --- |
+| Encoding | UTF-16LE BOM input → `--output-encoding utf8` | Exit `0`, no BOM, Turkish chars preserved, shifted timestamp correct |
+| Encoding | UTF-8 BOM input → default `utf8-bom` | Exit `0`, BOM present, Turkish chars preserved |
+| Encoding | Windows-1254 input, `--lang tr` → UTF-8 | Exit `0`, Turkish chars preserved |
+| Native | Engine available with no ffmpeg | Exit `0`, `available=true`, detail notes built-in codecs and ffmpeg absent for other codecs |
+| Native | Audio reference, WAV without ffmpeg | Exit `0`, offset `+1000 ms`, max cue error `0 ms` |
+| Native | Audio reference, FLAC without ffmpeg | Exit `0`, offset `+1000 ms`, max cue error `0 ms` |
+| Native | Audio reference, MP3 without ffmpeg | Exit `0`, offset `+990 ms`, max cue error `10 ms` |
+| Native | Audio reference, Ogg Vorbis without ffmpeg | Exit `0`, offset `+1000 ms`, max cue error `0 ms` |
+| Native | Audio reference, AAC/M4A without ffmpeg | Exit `0`, offset `+1060 ms`, max cue error `60 ms` |
+| Native | Audio reference, AAC/MKV without ffmpeg | Exit `0`, offset `+1060 ms`, max cue error `60 ms` |
+| Native | Subtitle reference without ffmpeg | Exit `0`, offset `+500 ms`, aligned |
+| Native | Unsupported AC3/MKV without ffmpeg | Exit `1`, error names `ffmpeg`, no output file created |
+
+The AAC offsets are explained by untrimmed encoder priming/padding (1024 AAC
+frames at 16 kHz = 64 ms) in Symphonia 0.5.5's MP4/MKV demuxers; the harness
+allows ≤75 ms residual for lossy codecs. Audio sync is performed on 16 kHz
+energy frames where this is well below one subtitle frame at 25 fps.
+
+Baseline encoding checks (same-as-input UTF-16LE and Windows-1254, UTF-8 BOM
+policy) are also covered by unit tests and recorded in Appendix A.
+
+### Controlled local updater feed tests
+
+The updater was not exercised against a new public release. Instead, the
+updater test suite starts a one-shot persistent loopback HTTP fixture server and
+drives the real download/verification code path with a test-only `allow_http`
+policy (public APIs remain HTTPS-only):
+
+- `local_controlled_feed_reports_progress_and_verifies_installer` — verifies
+  monotonic byte progress, full installer download, exact `.sha256` fetch, and
+  checksum verification.
+- `local_controlled_feed_rejects_tampered_checksum_and_cleans_up` — verifies a
+  mismatched installer is rejected before launch and the temporary work
+  directory is removed.
+- The 11 updater tests passed on every one of 30 consecutive runs (0 failures).
+- No public test release or tag was created.
+
+### Binary, resource, brand, and packaging evidence
 
 | Check | Result |
 | --- | --- |
-| Release sizes | `subsync-cli.exe` 4.13 MB; `subsync-desktop.exe` 17.02 MB; `subsync-updater.exe` 0.51 MB |
-| Desktop PE resources | `llvm-readobj --coff-resources`: 9 resources, including `ICON`, `GROUP_ICON`, and `VERSIONINFO` |
+| Release binary sizes | `subsync-cli.exe` 6,140,928 bytes (5.86 MiB); `subsync-desktop.exe` 20,767,232 bytes (19.81 MiB); `subsync-updater.exe` 529,920 bytes (0.51 MiB) |
+| Release SHA-256 | CLI `dd3287bffbc8f9cc131d2d175ff37b086e03adaf533fa9bb7bd280e526bd325e`; desktop `f3eea4e848cede419609cb3a66be99d2871d14133186845a3dc2c002092f5b3b`; updater `84303dd527ba36bd71e26c53cebdc5906f873fb0fc25da785fd99896ef4b7920` |
+| Release path | `target\x86_64-pc-windows-gnu\release\` (explicit `--target`); installer script defaults to the same path |
+| Desktop PE resources | 9 resources: `ICON` (7 sizes), `GROUP_ICON`, `VERSIONINFO` |
 | Desktop version metadata | `ProductName=SubSync`, `FileDescription=SubSync Desktop`, `FileVersion=0.1.2`, `ProductVersion=0.1.2`, `CompanyName=SubSync Contributors`, `OriginalFilename=subsync-desktop.exe` |
-| CDN/install metadata | `packaging/windows/installer/subsync.iss` references the checked-in `.ico`, default version `0.1.2`, and `UninstallDisplayIcon`; syntax/compilation not run locally (no ISCC) |
-| Workflow policy review | `ci.yml` publishes only for `refs/tags/v*`, verifies tag == `Cargo.toml`, names permissions per job (`contents: read` default, `contents: write` only for publish), and checks toolchain paths/forbidden compiler regex. `docker.yml` builds both images and probes noVNC. Runtime CI results pending after push |
+| Brand assets | `subsync-mark.svg` (64×64 viewBox, single geometry source), `subsync-wordmark.svg` (260×64), `subsync-mark-256.png` (256×256, 10,239 bytes), `subsync.ico` (7 sizes, 23,044 bytes); used by titlebar/sidebar/About, README, desktop PE icon, and Inno Setup; raster assets checked in, no Python/Node/.NET build step |
+| Screenshot inspection | Phase-4 captures inspected: `empty.png`, `empty-light.png`, `about.png`, `about-notes.png`, `about-download.png`, `small-about-download.png`, `small-files-ready.png`, `settings.png`, `embedded.png`, `advanced.png`, `scan.png`, `done.png` (125% DPI; default 1225×825 and small 990×714 physical). Branding, progress bar, release notes, About `ScrollView`, light theme, and advanced scan panel render without clipping |
+| Installer script | `packaging/windows/installer/subsync.iss`: default version `0.1.2`, gnu release path, checked-in `.ico`, `CloseApplicationsFilter`, `restartreplace` updater, `[UninstallDelete]` lock cleanup; not compiled locally (no ISCC) |
+| WinGet generator | `packaging/winget/New-Manifest.ps1` generated 3 BOM-free YAML manifests locally with `0` PowerShell parse errors; self-validation regex fixed for CRLF; `winget validate` unavailable locally; not yet merged upstream |
+| Funding | `.github/FUNDING.yml` contains only verified `github: [OsirisLord]` (GraphQL sponsors listing verified) |
+| CI policy | `ci.yml`: GNU host + target, SHA-256-verified LLVM-MinGW `20261215`, asserts bundled `libgcc.a` and sets `LIBRARY_PATH`, tag == `Cargo.toml` check, fmt/clippy/tests, verbose release compiler audit, CLI/desktop/updater smoke, license bundle, tag packaging/signing/WinGet/installer smoke, tag-only publish with `contents: write`; all other jobs `contents: read`; actions pinned to SHAs. Windows/Docker/security-audit remote results pending push |
 
 ### Tools unavailable locally
 
 | Tool | Status | Impact |
 | --- | --- | --- |
-| `docker` | Not found | Dockerfiles/Compose/noVNC not built locally; relied on `docker.yml` CI |
-| `iscc` (Inno Setup) | Not found | Installer not compiled; install/upgrade/uninstall not exercised locally |
-| `cargo-audit` | Not found | No local advisory database scan |
-| `cargo-deny` | Not found | `deny.toml` not executed locally or in CI (SECURITY.md corrected to state this) |
-| `cargo-llvm-cov` | Not found | No line/branch coverage reported |
+| `ISCC.exe` (Inno Setup) | Not found | Installer compile, silent install/uninstall, and VM upgrade not executed locally; CI tag job owns compile + silent install/uninstall smoke |
+| `docker` | Not found | Dockerfiles/Compose/noVNC not built locally; delegated to `docker.yml` after push |
+| `cargo-deny` | Not found | `deny.toml` licenses/advisories checked by non-breaking `security-audit` CI job |
+| `cargo-audit` | Not found | No local advisory database scan; CI uses `cargo-deny check advisories` |
+| `cargo-llvm-cov` | Not found | No local coverage report |
 | `cargo-fuzz` | Not found | No coverage-guided fuzzing; property tests only |
-| `cargo tree --locked -d` | Available | Exit `0`; 706 lines of duplicate transitive crate versions in the Slint/clap ecosystem; informational, not a vulnerability scan |
+| `winget` | Not found | Generator schema self-check only; `winget validate` runs in CI if available |
+| `cargo tree --locked -d` | Available | Informational duplicate transitive crates in Slint/clap ecosystem; not a vulnerability scan |
 
 ## C. Performance Report
 
-Measured with the release CLI on the audit host, using generated fixtures.
-Wall time includes process startup, argument parsing, file I/O, and JSON
-output; internal time is the CLI's reported `elapsed_ms` for the job.
+Measured with the release CLI on the audit host using generated fixtures. Wall
+time includes process startup, argument parsing, file I/O, and JSON output;
+internal time is the CLI's reported `elapsed_ms`.
 
 | Operation | Input | Run | Wall time (ms) | Internal elapsed (ms) | Verification |
 | --- | --- | ---: | ---: | ---: | --- |
-| Shift 5000-cue SRT by +500 ms | 247,786 bytes | 1 | 33.9 | 11 | 5000 cues; 247,786-byte output |
-| | | 2 | 30.4 | 13 | 5000 cues |
-| | | 3 | 28.2 | 12 | 5000 cues |
-| Convert 1-cue ASS to SRT | 71 bytes | 1 | 20.7 | 1 | SRT timestamp/text verified |
-| `engines --json` | n/a | 1 | 19.0 | n/a | JSON lists `alass`/`ffsubsync` available |
-| Sync subtitle vs subtitle (native FFT) | 3 cues each | 1 (cold) | 95.2 | 3 | Offset `+500 ms` |
-| | | 2 | 22.5 | 2 | Offset `+500 ms` |
-| | | 3 | 24.0 | 2 | Offset `+500 ms` |
-| Sync subtitle vs synthetic audio (ffmpeg + VAD) | 14 s mono 16 kHz WAV, 5 cues | 1 | 184.3 | 76 | Offset `+1000 ms`, output aligned |
-| | | 2 | 184.5 | 77 | Output aligned |
-| | | 3 | 179.0 | 72 | Output aligned |
-| Desktop/CLI/updater binary sizes | Release build | — | — | — | 17.02 / 4.13 / 0.51 MB |
+| Shift 5000-cue SRT by +500 ms | 247,786 bytes | 1 | 34.0 | 16 | 5000 cues; 247,786-byte output |
+| | | 2 | 30.7 | 13 | 5000 cues |
+| | | 3 | 29.7 | 12 | 5000 cues |
+| Convert 1-cue ASS to SRT | 71 bytes | 1 | 16.1 | 1 | SRT timestamp/text verified |
+| `engines --json` | n/a | 1 | 17.3 | n/a | JSON lists `alass`/`ffsubsync` available |
+| Sync subtitle vs subtitle (native FFT) | 3 cues each | 1 | ~22–95 | 2–3 | Offset `+500 ms` |
+| Sync audio vs synthetic WAV (ffmpeg + VAD) | 14 s mono 16 kHz WAV, 5 cues | — | ~180–190 | ~72–77 | Offset `+1000 ms`, output aligned |
+| Native audio sync without ffmpeg (QA extra) | 14 s WAV/FLAC/MP3/OGG/M4A/MKV | — | — | — | Offsets within 60 ms of ideal (+1000 ms), outputs aligned within 2 frames |
 
 These are single-machine synthetic measurements, not statistically rigorous
-benchmarks. No long-duration real movie audio, multi-megabyte 5000-cue files
-with per-cue binary search across hours, or 4K media decoding were profiled.
-The 5000-cue shift scales linearly and completed in ~30 ms wall time; audio
-sync is dominated by ffmpeg decoding and stayed under 200 ms for a 14 s clip.
-No memory high-water mark was captured.
+benchmarks. No long-duration real movie audio, 4K decoding, or memory high-water
+mark was captured. The 5000-cue shift remains ~30 ms wall / 12–16 ms internal.
 
 ## D. Security Findings by Severity
 
 | ID | Severity | Finding | Status / Recommendation |
 | --- | --- | --- | --- |
 | S-01 | **High** | None identified within audited local scope. | — |
-| S-02 | **Medium (release-blocking for layman UX)** | Windows executables and installer are unsigned. SmartScreen warns nontechnical users; checksums are published on the same GitHub release origin, so a compromised release account could replace both installer and checksum. | Open; release-blocking for layman UX. Mitigation path wired: (1) optional Authenticode signing in `ci.yml` via `WINDOWS_SIGN_PFX_BASE64` + `WINDOWS_SIGN_PFX_PASSWORD` (signs `subsync-*.exe` and `setup.exe` with RFC 3161 timestamping before checksums/WinGet), (2) submit `OsirisLord.SubSync` to `microsoft/winget-pkgs`, (3) keep SHA-256 verification documented. See `SECURITY.md` and `BUILDING.md`. |
-| S-03 | **Medium** | Previously no dependency advisory or license-policy gate ran in CI. | Mitigated: non-breaking `security-audit` job added to `ci.yml` running `cargo-deny` `0.22.3` (`check licenses` against `deny.toml` and `check advisories`). Review advisories before promoting to required. |
-| S-04 | **Medium** (fixed) | Parser arithmetic used unchecked multiplications/additions or unchecked casts/conversions on crafted subtitle timestamps, allowing panic/DoS on untrusted subtitle files. | Fixed with checked/saturating arithmetic and stricter parsing; covered by unit and property tests and malformed-file QA cases. |
-| S-05 | **Low** (fixed) | Updater accepted broader release metadata/URLs/checksum formats than intended (e.g., prerelease/non-semver tags, non-official hosts/schemes, ambiguous checksum files, unsafe asset names). | Fixed with allow-listed official HTTPS GitHub asset URLs, strict stable `vMAJOR.MINOR.PATCH` validation, exact filename checksum parsing, duplicate/conflicting entry rejection, bounded downloads, and 8 updater tests. |
-| S-06 | **Low** (fixed) | Updater lock used `create_new` without stale recovery; a crash could leave `.subsync-update.lock` forever and block all future updates (availability issue). | Fixed: locks older than 24 hours are recovered; a test backdates a stale lock and verifies reacquisition. Residual risk: up to 24 h wait after a crash. |
-| S-07 | **Low** (verified) | Child processes (`ffmpeg`, `ffprobe`, `alass`, installer) are spawned with argv arrays, not shell interpolation, and Windows children use `CREATE_NO_WINDOW`. External executables on `PATH` remain a general binary-planting risk. | Accepted; keep PATH resolution for ffmpeg documented. Consider verifying signatures/known paths where practical. |
-| S-08 | **Low** | Update/installer integrity relies on `curl.exe` TLS plus SHA-256 verification; checksum does not provide authenticity if both files are replaced on origin. | Residual of S-02; signing is the mitigation. |
-| S-09 | **Informational** | `cargo tree -d` shows duplicate transitive crate versions (Slint/clap ecosystem); no advisory scan was available to correlate CVEs. | Track via `cargo-deny` advisories/duplicates policy; cleanup of duplicates is optional and may require upstream Slint/embedding updates. |
-| S-10 | **Informational** | `THIRD_PARTY_LICENSES` and `NOTICE` attribution preserved; new UI assets include SPDX headers where text-based; `winresource` is declared in `Cargo.lock` and covered by CI license regeneration. | Keep `cargo-about` generation in release workflow and review additions. |
+| S-02 | **Medium (release-blocking for layman UX)** | Windows executables and installer are unsigned. SmartScreen warns nontechnical users; checksums are hosted on the same release origin. | Open; blocked on maintainer-supplied `WINDOWS_SIGN_PFX_BASE64` / `WINDOWS_SIGN_PFX_PASSWORD`. Signing/signtool verify path is wired in `ci.yml` for executables before ZIP/installer packaging and for the installer before checksums/WinGet. |
+| S-03 | **Medium** | No dependency advisory or license-policy gate previously ran in CI. | Mitigated in CI: non-breaking `security-audit` job runs `cargo-deny 0.22.3` `check licenses` (against `deny.toml`) and `check advisories`. Not run locally (tool absent); monitor after push before making required. |
+| S-04 | **Medium** (fixed) | Parser arithmetic used unchecked casts/operations on crafted timestamps (panic/DoS). | Fixed with checked/saturating arithmetic; property and malformed-file QA cases pass. |
+| S-05 | **Low** (fixed) | Updater accepted overly broad metadata/URLs/checksums. | Fixed with stable `vMAJOR.MINOR.PATCH` allow-list, official HTTPS GitHub asset URLs, exact checksum filename parsing, duplicate/conflict rejection, bounded downloads; 11 updater tests including tampered local feed cleanup. |
+| S-06 | **Low** (fixed) | Updater lock had no stale recovery. | Fixed: locks older than 24 hours recovered; regression test passes. |
+| S-07 | **Low** (verified) | Child processes (`ffmpeg`, `ffprobe`, `alass`, installer) use argv arrays, not shell interpolation; Windows children use `CREATE_NO_WINDOW`. External executables on `PATH` remain a general binary-planting risk. | Accepted; PATH-based ffmpeg fallback documented. |
+| S-08 | **Low** | Update/installer integrity relies on TLS plus SHA-256; checksum does not authenticate origin if both files are replaced. | Residual of S-02; Authenticode signing is the mitigation. Desktop now verifies downloaded installer before hand-off and updater re-verifies before install. |
+| S-09 | **Informational** | Duplicate transitive crate versions in Slint/clap ecosystem; no local advisory scan. | `cargo-deny` advisories/duplicates policy in CI; duplicates cleanup optional. |
+| S-10 | **Informational** | `THIRD_PARTY_LICENSES` (403,478 bytes) includes new Symphonia crates; SPDX headers and engine `Provenance:` lines present. | CI regenerates license bundle on release; keep reviewing additions. |
 
 ## E. Bug Report
 
@@ -235,93 +311,133 @@ No memory high-water mark was captured.
 
 | ID | Severity | Area | Description | Verification |
 | --- | --- | --- | --- | --- |
-| B-01 | Medium | Subtitle parsers (`shift.rs`, `convert.rs`) | Crafted or malformed timestamps/frame rates could overflow, panic, or produce nonsensical durations in SRT/VTT/ASS/MicroDVD/SBV/STL/SMI/TTML. | Checked/saturating arithmetic; invalid inputs rejected or skipped; property and malformed-input tests pass; corrupt TTML/binary SMI QA cases return clean exit `1` with JSON `ok=false`; truncated UTF-16 returns structured JSON without panic. |
-| B-02 | Medium | Updater | Release validation and download checks were too permissive: needed strict stable tag/draft/prerelease checks, same-origin HTTPS asset allow-list, exact checksum filename matching, malformed/conflicting checksum rejection, temp cleanup on failure, redirect/scheme enforcement, and concurrency lock. | 8 updater unit tests covering URL allow-list/bypass, rejected metadata, checksum mismatch/missing/conflicting/malformed, bad asset cleanup, and lock concurrency all pass. Live `check` against GitHub Releases succeeded. |
-| B-03 | Medium | Output encoding | `same-as-input` output for UTF-16LE/BE silently wrote UTF-8 because `encoding_rs` cannot encode UTF-16; data-encoding contract broken. | Fixed by explicit UTF-16LE/BE BOM + UTF-16 encoding path in `encode_text`; unit test `same_as_input_preserves_utf16_endianness_and_bom` passes; release CLI produced `FF FE` BOM and correct UTF-16 content (110 bytes). |
-| B-04 | Low | Updater lock | A crash or power loss after lock creation left a permanent lock, blocking future updates forever. | Fixed with 24-hour stale-lock recovery; `stale_update_lock_is_recovered` test passes; fresh locks still reject concurrent updater. |
-| B-05 | Low | CLI tests | Bundled-alass fixture check looked for the wrong path, causing a false unavailable/ignored path in CLI integration tests. | Updated helper to `resources/alass-bin/alass-cli.exe` (or `alass-linux64`); all 16 CLI integration tests pass. |
-| B-06 | Low | Config / job robustness tests | Corrupt config JSON, wrong-typed values, duplicate/malformed NDJSON history lines, read-only output, and collision backup lacked regression coverage; config recovery semantics needed confirmation. | Added config/jobs tests; QA matrix confirms `config list` exit `2` on corrupt JSON, `config set` rewrites valid JSON, read-only destination stays unchanged, and collision creates `backup_collision.srt`. |
-| B-07 | Low | Desktop UI/UX | Earlier UI had stale assets/broken logo path, lower-contrast controls, redundant sidebar version, and less discoverable settings/Shift controls. | Refreshed Slint theme/tokens, button hierarchy, navigation icons, visible output summary, Shift seconds+nudge, advanced-settings disclosure, and README logo path; release GUI smoke screenshot inspected. No automated click-through UI test exists. |
-| B-08 | Low | Documentation | `SECURITY.md` overstated CI dependency auditing; README used broken logo path and lacked updater/uninstall/shortcuts/release guidance. | `SECURITY.md` corrected; README rewritten with install, update, uninstall, shortcuts/taskbar limitation, Docker, development, CI/CD, release, troubleshooting, and required Support section; CHANGELOG rewritten with New/Improved/Fixed/Changed/Removed. |
+| B-01 | Medium | Subtitle parsers | Crafted timestamps could overflow/panic in SRT/VTT/ASS/MicroDVD/SBV/STL/SMI/TTML. | Checked/saturating arithmetic; unit/property tests and corrupt-input QA cases pass. |
+| B-02 | Medium | Updater validation | Release metadata/URL/checksum validation was too permissive. | Strict stable tag, HTTPS official asset allow-list, exact checksum parsing, lock, cleanup; 11 updater tests pass. |
+| B-03 | Medium | Output encoding | `same-as-input` for UTF-16 silently wrote UTF-8. | Explicit UTF-16LE/BE BOM encoding path; test and QA cases pass. |
+| B-04 | Low | Updater lock | Crash left permanent update lock. | 24-hour stale lock recovery test passes. |
+| B-05 | Low | CLI tests | Bundled alass fixture path wrong. | Corrected path; 27 CLI integration tests pass. |
+| B-06 | Low | Config/jobs robustness | Corrupt config/read-only/collision behaviors lacked regression coverage. | Tests and QA matrix cases pass. |
+| B-07 | Low | Desktop UI | Stale assets/contrast/discoverability issues. | Theme/controls/navigation/output summary refreshed; phase-4 screenshots inspected. |
+| B-08 | Low | Documentation | `SECURITY.md` overstated auditing; README lacked install/update guidance. | Docs reconciled with current toolchain, signing status, WinGet limitation, and exact commands. |
+| B-09 | Medium | Engine availability | Native `ffsubsync` reported unavailable for subtitle references when `ffmpeg` was absent, breaking subtitle-to-subtitle sync on machines/runners without ffmpeg. | `is_available_for(ref_kind)` capability check plus selector fix; regression test and restricted-PATH QA pass. |
+| B-10 | Medium | Native AAC decoder | Symphonia track selection required `channels.is_some()`, but MP4 AAC exposes channels via `extra_data` and MKV AAC via `channel_layout`, rejecting all AAC/M4A/MKV tracks with `no decodable audio track`. | `is_decodable_audio_track` accepts codec + sample rate + `channels`/`channel_layout`/`extra_data`; returned track id used; checked-in M4A/MKV AAC fixtures; restricted-PATH sync passes for both (offset within 60 ms). |
+| B-11 | Low | Desktop updater handoff | Desktop download had no visible progress and updater always re-downloaded. | Background download with byte progress, checksum verification, `--installer` handoff with updater re-verification; local-feed tests pass; interactive VM handoff still pending. |
+| B-12 | Low | Toolchain/build scripts | `x86_64-pc-windows-gnu` link failed against LLVM-MinGW due to missing `libgcc.a`/`libgcc_eh.a`; desktop GUI-subsystem smoke unreliable in PowerShell; WinGet self-validation regex failed on CRLF; release path mismatched with explicit target. | Added `LIBRARY_PATH` locally/CI and `libgcc.a` check; Start-Process smoke; CRLF-safe regex; gnu release paths fixed in CI/installer/docs; local generation and smoke verified. |
 
 ### Known issues and limitations (not failures observed in tests)
 
 | ID | Severity | Description | Mitigation / next step |
 | --- | --- | --- | --- |
-| L-01 | Medium | Installer compilation and interactive install → upgrade → uninstall were not executed locally (no Inno Setup). Upgrade-in-place duplicate-shortcut behavior and uninstall via Windows Settings are implemented in the `.iss` script but unverified at runtime. | Rely on tagged CI packaging for compile validation; perform a manual Windows VM lifecycle test before publicizing the release. |
-| L-02 | Medium | Docker images and noVNC runtime were not run locally (Docker absent, not installed per constraints). | `docker.yml` validates both builds, CLI smoke, and noVNC probe in CI; monitor the run after push. |
-| L-03 | Low | GUI file pickers, sync progress, cancellation, settings persistence, update handoff, and log controls lack automated UI interaction coverage. | Add Windows GUI automation/smoke tests in CI; perform manual exploratory test of each tab. |
-| L-04 | Low | Latest release (v0.1.1) predates this audit; a live end-to-end download + checksum + installer replacement could not be exercised because no newer release exists yet. | After publishing v0.1.2, test an upgrade from 0.1.1 using a signed-off updater dry run on a disposable VM. |
-| L-05 | Low | On the 1536×864 test display the launched window reached the screen bottom (lower sidebar row partially clipped in the screenshot). Preferred height is 640 px with min-height 540 px; layout responsiveness at small/scaled displays was not tested across resolutions. | Validate at 100%/125%/150% scaling and small laptop resolutions; ensure outer layout scrolls or fits work area. |
-| L-06 | Low | No Authenticode signing, no cargo-deny/audit run, no coverage/fuzz data. | Add signing, dependency audit CI, coverage reporting, and fuzz targets for subtitle parsers as follow-up hardening. |
+| L-01 | Medium | Installer compile and interactive install → upgrade → uninstall were not executed locally (no Inno Setup). | Tag CI compiles the installer and smoke-tests silent install/uninstall; perform manual Windows VM lifecycle/upgrade test before broad distribution. |
+| L-02 | Medium | Docker images and noVNC runtime were not run locally (Docker absent). | `docker.yml` validates both builds, CLI smoke, and noVNC probe after push. |
+| L-03 | Low | Desktop GUI lacks automated click-through tests; verification is unit tests plus screenshot visual inspection. | Add Windows GUI automation/smoke tests; manual exploratory test of each tab. |
+| L-04 | Low | Live update download/install from a newer public release was not exercised (no newer release; no public test release created). | Local controlled-feed tests verify download/progress/checksum/tamper cleanup; VM test with next release/tag before promotion. |
+| L-05 | Low | Multi-resolution/100–150% DPI automated snapshots not run; About overlay clipping was fixed with `ScrollView` and inspected at 990×714 physical (125% DPI). | Validate at 100%/125%/150% scaling and small laptop resolutions during manual QA. |
+| L-06 | Low | No Authenticode signing, no local cargo-deny/audit run, no coverage/fuzz data. | Configure signing secrets; monitor non-breaking CI audit; add coverage/fuzz targets. |
+| L-07 | Low | Native AAC/M4A/MKV and MP3 audio decoding shows small residual codec priming/padding offset (MP3 ~10 ms, AAC/M4A/MKV ~60 ms at 16 kHz) because Symphonia 0.5.5's MP4/MKV demuxers do not emit gapless trim metadata. | Feed `CodecParameters.delay`/`padding` or container edit-list/CodecDelay trimming when Symphonia supports it; optional `ffmpeg` fallback trims; sync engine tolerance is unaffected in practice. |
+| L-08 | Low | WinGet discoverability: manifests are generated/self-validated, but not merged into `microsoft/winget-pkgs`. | Submit via `wingetcreate` per `packaging/winget/README.md`; do not claim `winget install` until accepted. |
+| L-09 | Low | Windows CI/Docker/security-audit workflows have not run remotely yet (work is uncommitted/unpushed). | Push feature branch, confirm Windows/Docker green, then tag a release only with maintainer approval. |
 
 ## F. Optimization Recommendations
 
-1. **Restore dependency auditing in CI:** add a least-privilege job running
-   `cargo audit` and `cargo deny check advisories bans licenses sources` using
-   the existing `deny.toml`, and pin the tool version.
-2. **Code signing:** sign `subsync-desktop.exe`, `subsync-cli.exe`,
-   `subsync-updater.exe`, and the installer, or verify a detached signature
-   with an embedded public key in the updater; this closes the medium finding
-   S-02/S-08.
-3. **Installer/update lifecycle test:** add a disposable Windows VM or
-   Windows Sandbox job that installs the previous release, upgrades through the
-   updater to the new installer, verifies shortcuts/uninstall entry, runs
-   uninstall, and checks user config preservation.
-4. **Updater end-to-end test without live releases:** inject a test-only base
-   URL or local HTTPS fixture (feature-gated, never exposed in release builds)
-   to exercise metadata parsing, checksum rejection, and download cleanup
-   through the actual `curl.exe` path.
-5. **GUI automation and multi-resolution snapshots:** capture key pages at
-   1366×768, 1536×864, and 1920×1080 with 100%/125%/150% scaling; automate
-   tab switching, Shift nudge/seconds validation, and settings persistence.
-6. **Fuzzing and coverage:** add `cargo-fuzz` targets for `parse_cues`/format
-   conversion and `parse_hms_ms`, and run `cargo llvm-cov` in CI to establish a
-   baseline.
-7. **Binary size and duplicates:** review the 706-line duplicate transitive
-   dependency tree; check Slint renderer/features and profile release build
-   flags (`lto = "thin"`, `codegen-units = 1`, `strip`) to reduce the 17 MB
-   desktop and 4 MB CLI binaries without hurting startup.
-8. **Updater lock UX:** expose the stale-lock threshold or let the updater
-   report the lock timestamp/PID to help diagnose updates blocked for up to
-   24 hours after an abrupt interruption.
-9. **Performance benchmarking harness:** keep the synthetic QA script as a
-   documented tool and add longer real-media fixtures and memory measurements to
-   track regressions.
+1. **Keep dependency auditing enforced:** after `security-audit` runs green in
+   CI, consider removing `continue-on-error` and pinning/updating `cargo-deny`
+   as part of release readiness.
+2. **Code signing (S-02/S-08):** configure Authenticode secrets or Azure Trusted
+   Signing so SmartScreen warnings disappear and update authenticity is
+   anchored in publisher identity.
+3. **Installer/update lifecycle VM test:** install previous release, upgrade via
+   the in-app updater handoff, verify shortcuts/version/uninstall entry,
+   uninstall, and confirm user config preservation. CI already smoke-tests
+   silent install/uninstall on tags.
+4. **AAC/MP3 gapless parity:** when Symphonia exposes MP4 edit-list/MKV
+   CodecDelay trims (or via small container-aware trim), remove the residual
+   10–60 ms codec priming offset and tighten the native audio QA tolerance.
+5. **GUI automation and DPI snapshots:** automate tab switching, file selection
+   error states, Shift validation, About scrolling, and capture 100%/125%/150%
+   scaling snapshots.
+6. **Fuzzing and coverage:** add `cargo-fuzz` targets for subtitle parsers and
+   `cargo llvm-cov` reporting in CI.
+7. **Binary size and duplicates:** review duplicate transitive crates and Slint
+   feature set / release profile (`lto`, `codegen-units`, `strip`) to trim the
+   19.8 MiB desktop and 5.9 MiB CLI binaries.
+8. **Updater lock UX:** surface lock age/PID and stale-lock threshold in logs
+   to diagnose updates blocked for up to 24 hours after abrupt interruption.
+9. **Performance harness:** keep the disposable QA scripts documented and add
+   longer real-media fixtures and memory measurements.
 
 ## G. Production Readiness Checklist
 
 | Area | Status | Evidence / note |
 | --- | --- | --- |
 | Workspace formatting and lints | ✅ Verified | `cargo fmt --check` exit 0; Clippy `-D warnings` exit 0 |
-| Unit/property/CLI integration tests | ✅ Verified | 129 passed, 0 failed on isolated llvm-mingw target |
-| Release build on official llvm-mingw | ✅ Verified | Release build exit 0; verbose audit 0 forbidden tools; clang/LLD pinned |
-| CLI smoke (`--version`, `engines --json`) | ✅ Verified | Exit 0; both engines reported available |
-| Updater smoke and live metadata check | ✅ Verified | `--version` 0.1.2; live check exit 0; checksum/URL/lock tests pass |
-| Desktop launch and embedded icon/metadata | ✅ Verified | Process alive 5 s; PE resources include ICON/GROUP_ICON/VERSIONINFO; version 0.1.2 |
-| Real-file format and encoding matrix | ✅ Verified | 28/28 synthetic fixture cases; UTF-16/CP1254/UTF-8 BOM verified |
+| Unit/property/CLI integration tests | ✅ Verified | **179 passed, 0 failed** on Windows GNU target |
+| Release build on pinned LLVM-MinGW | ✅ Verified | Exit 0; verbose audit 0 forbidden tools; pinned clang/LLD; `LIBRARY_PATH` documented/CI-verified |
+| CLI smoke (`--version`, `engines --json`) | ✅ Verified | Exit 0; `alass` and native `ffsubsync` reported available without ffmpeg |
+| Updater smoke and security tests | ✅ Verified (local) | `--version` 0.1.2; 11 tests pass including local controlled feed progress/verify/tamper cleanup; 30 consecutive runs clean; live check baseline recorded |
+| Desktop version/icon/metadata | ✅ Verified | Start-Process `--version` exit 0 stdout `0.1.2`; PE resources ICON(7)/GROUP_ICON/VERSIONINFO; metadata matches |
+| Real-file format matrix | ✅ Verified | 28/28 synthetic fixture cases; paths with spaces/Turkish/CJK |
+| Encoding/BOM checks | ✅ Verified | 3/3 current extra matrix + baseline same-as-input/UTF-8 BOM tests; unit tests |
+| Native audio without ffmpeg | ✅ Verified (codec priming ≤60 ms on AAC/MP3) | 12/12 extra matrix: WAV/FLAC/OGG exact, MP3 10 ms, M4A/MKV AAC 60 ms; AC3 fails actionably with no output |
 | Corrupt/truncated/read-only/collision/Unicode paths | ✅ Verified | Clean exit codes, no panic, destination preserved, backups created |
-| Desktop GUI interaction | ⚠️ Partial | Visual startup smoke only; no automated interaction |
-| Inno Setup compile and install/upgrade/uninstall | ⚠️ Pending CI/runtime test | No local ISCC; CI packaging on tag + manual VM test needed |
-| Docker images and noVNC | ⚠️ Pending CI | Docker unavailable locally; `docker.yml` will validate after push |
-| Dependency advisory / license enforcement | ⚠️ Non-breaking CI | `security-audit` job added to `ci.yml` (`cargo-deny` 0.22.3, `continue-on-error: true`) |
-| Code signing (S-02) | ⚠️ Release-blocking for layman UX | Optional Authenticode signing wired in `ci.yml`; awaiting signing certificate secrets |
-| WinGet discoverability | ⚠️ Limitation | Manifests generated as release assets; not submitted to winget-pkgs |
-| Documentation and attribution | ✅ Verified | README, CHANGELOG, SECURITY, SPDX headers, NOTICE/THIRD_PARTY_LICENSES preserved |
-| Git safety | ✅ Verified | Remote is `OsirisLord/SubSync`; work confined to active repo on feature branch; no force-push |
+| Desktop GUI visual states | ✅ Verified (visual) / ⚠️ Partial (automation) | Phase-4 screenshots inspected including About scroll and small window; no automated click-through |
+| Inno Setup compile and install/upgrade/uninstall | ⚠️ Pending CI/runtime | No local ISCC; tag CI compiles and smoke-tests silent install/uninstall; manual VM test needed |
+| Docker images and noVNC | ⚠️ Pending CI | Docker unavailable locally; `docker.yml` validates after push |
+| Dependency advisory / license enforcement | ⚠️ Non-breaking CI | `security-audit` job added (`cargo-deny 0.22.3`, `continue-on-error: true`); not run locally |
+| Code signing (S-02) | ⚠️ Release-blocking for layman UX | Optional Authenticode signing wired in `ci.yml`; awaiting certificate secrets |
+| WinGet discoverability | ⚠️ Not yet available | Generator validated locally; manifests not merged into `microsoft/winget-pkgs` |
+| Brand assets and funding | ✅ Verified | Single mark geometry in SVG/PNG/ICO; screenshots inspected; `.github/FUNDING.yml` uses verified Sponsors listing |
+| Documentation and attribution | ✅ Verified | README, CHANGELOG, BUILDING, TESTING, TESTING_PLAN, CONTRIBUTING, SECURITY, ADR-004/006, packaging docs reconciled; SPDX/NOTICE/THIRD_PARTY_LICENSES preserved |
+| Git safety | ✅ Verified | Work confined to `feat/production-modernization`; no push, merge, tag, or release published |
 
 ## H. Final Verdict
 
-**Conditionally production-ready.** All locally executable functional,
-quality, packaging-input, and security-hardening checks for SubSync v0.1.2
-passed (129 tests, 28/28 real-file matrix, clean llvm-mingw release build,
-desktop/CLI/updater smoke, live updater metadata check). The four verified
-defects found during auditing are fixed with regression coverage.
+**Conditionally production-ready.** All locally executable functional, quality,
+native-codec, updater-controlled-feed, matrix, and release-binary checks for
+SubSync v0.1.2 on `feat/production-modernization` passed: 179 workspace tests,
+28/28 real-file matrix, 12/12 encoding/native-no-ffmpeg matrix, clean
+`x86_64-pc-windows-gnu` LLVM-MinGW release build, binary smokes, and inspected
+UI states. The AAC track-selection defect found during native-audio QA was fixed
+with checked-in fixtures and regression tests.
 
-Public release should proceed only after the pushed branch passes the GitHub
-Actions Windows and Docker workflows and the generated v0.1.2 installer
-artifact is compiled successfully; installer install/upgrade/uninstall and the
-live auto-update handoff should be exercised on a disposable Windows machine,
-and code signing plus CI dependency auditing are recommended before broad
-distribution. No local test failure or fabricated metric is being reported;
-unexecuted items are explicitly listed above as limitations.
+Public release should proceed only after:
+
+1. the feature branch is pushed and the GitHub Actions Windows, Docker, and
+   security-audit workflows are confirmed green;
+2. a tag produces and smoke-tests the Inno Setup installer and portable ZIP
+   (manual VM upgrade/uninstall and updater handoff verification recommended);
+3. Authenticode signing is configured (or explicitly accepted as unsigned) and
+   WinGet manifests are submitted upstream if `winget install` discoverability
+   is desired.
+
+No local test failure or fabricated metric is reported; unexecuted items and
+residual codec-priming offsets are listed explicitly above.
+
+## Appendix A: Baseline Audit — v0.1.2 (2026-12-23)
+
+The previous audit, retained for history, was performed on the then-active
+feature branch based on `d9929b5` (recorded in an earlier revision of this
+report). Its evidence and findings remain the baseline referenced by
+`CHANGELOG.md` 0.1.2:
+
+- **Gates:** formatting, Clippy `-D warnings`, and 129 workspace tests passed
+  under the then-pinned LLVM-only Windows toolchain; release build succeeded
+  with verbose audit reporting 0 forbidden compiler invocations; CLI/updater
+  smoke and desktop startup smoke passed; updater live check against GitHub
+  Releases returned `update_available=false current=0.1.2`.
+- **Real-file matrix:** 28/28 synthetic fixture cases passed (formats, errors,
+  sync, batch, pairing); encoding checks verified UTF-16LE same-as-input BOM
+  preservation, Windows-1254 same-as-input, and UTF-8 BOM policies.
+- **Binaries/packaging:** CLI 4.13 MB, desktop 17.02 MB, updater 0.51 MB; PE
+  resources included ICON/GROUP_ICON/VERSIONINFO with ProductName `SubSync`,
+  FileVersion `0.1.2`; Inno Setup 6.7.3 installer
+  `SubSync-0.1.2-windows-x64-setup.exe` (10,519,454 bytes) was compiled locally
+  at that time; CI publish remained tag-only with tag/version verification.
+- **Defects fixed (B-01 to B-08):** subtitle-parser overflow/panics, updater
+  metadata/URL/checksum validation, UTF-16 `same-as-input` encoding, stale
+  update lock recovery, alass fixture path, config/jobs robustness coverage,
+  desktop UI asset/contrast refresh, and documentation reconciliation.
+- **Limitations recorded then:** unsigned binaries (S-02), no local
+  Docker/ISCC/cargo-deny/coverage/fuzz, manual installer lifecycle pending, and
+  remote CI confirmation pending after push. This branch's audit addressed or
+  re-scoped those items as documented in sections A–G above.

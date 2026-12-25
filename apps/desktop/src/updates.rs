@@ -6,6 +6,27 @@
 
 pub use subsync_updater::{RELEASES_PAGE_URL, ReleaseInfo, fetch_latest_release, is_newer};
 
+/// Download and checksum-verify an update installer into the updater's temp
+/// directory while reporting `(downloaded_bytes, total_bytes)` progress.
+pub fn download_update(
+    release: &ReleaseInfo,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<std::path::PathBuf, String> {
+    let destination = std::env::temp_dir().join("SubSync").join("updates");
+    subsync_updater::download_verified_installer_with_progress(release, &destination, on_progress)
+        .map_err(|err| err.to_string())
+}
+
+/// Return the installer size advertised by the release API (0 when unknown).
+#[must_use]
+pub fn installer_size(release: &ReleaseInfo) -> u64 {
+    release
+        .assets
+        .iter()
+        .find(|asset| asset.name.ends_with("-windows-x64-setup.exe"))
+        .map_or(0, |asset| asset.size)
+}
+
 /// Trim and bound GitHub release notes for display inside the About overlay.
 #[must_use]
 pub fn format_update_notes(body: &str) -> String {
@@ -27,10 +48,16 @@ pub fn release_notes(release: &ReleaseInfo) -> String {
 
 /// Start the adjacent updater and return immediately. The desktop process
 /// exits after this succeeds so the installer can replace locked binaries.
-pub fn launch_updater(current_version: &str) -> Result<(), String> {
+///
+/// When `installer` is provided the updater re-verifies that already
+/// downloaded installer against the release checksum before running it.
+pub fn launch_updater(
+    current_version: &str,
+    installer: Option<&std::path::Path>,
+) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = current_version;
+        let _ = (current_version, installer);
         return Err("automatic installation is only supported on Windows".into());
     }
 
@@ -45,9 +72,14 @@ pub fn launch_updater(current_version: &str) -> Result<(), String> {
         if !updater.is_file() {
             return Err(format!("updater binary is missing: {}", updater.display()));
         }
-        subsync_platform::silent_command(updater)
+        let mut command = subsync_platform::silent_command(updater);
+        command
             .args(["install", "--current-version", current_version, "--app-exe"])
-            .arg(app_exe)
+            .arg(app_exe);
+        if let Some(installer) = installer {
+            command.arg("--installer").arg(installer);
+        }
+        command
             .spawn()
             .map_err(|err| format!("could not start updater: {err}"))?;
         Ok(())
@@ -82,5 +114,33 @@ mod tests {
         let formatted = format_update_notes(&long);
         assert_eq!(formatted.chars().count(), 900);
         assert!(formatted.ends_with('…'));
+    }
+
+    #[test]
+    fn installer_size_uses_the_windows_installer_asset() {
+        let release = ReleaseInfo {
+            tag: "v0.2.0".into(),
+            draft: false,
+            prerelease: false,
+            body: String::new(),
+            assets: vec![
+                subsync_updater::ReleaseAsset {
+                    name: "SubSync-0.2.0-windows-x64-portable.zip".into(),
+                    browser_download_url: String::new(),
+                    size: 99,
+                },
+                subsync_updater::ReleaseAsset {
+                    name: "SubSync-0.2.0-windows-x64-setup.exe".into(),
+                    browser_download_url: String::new(),
+                    size: 4096,
+                },
+            ],
+        };
+        assert_eq!(installer_size(&release), 4096);
+        let empty = ReleaseInfo {
+            assets: Vec::new(),
+            ..release
+        };
+        assert_eq!(installer_size(&empty), 0);
     }
 }
