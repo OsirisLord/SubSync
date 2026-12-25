@@ -25,15 +25,19 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
 $versionManifest = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
+
 PackageIdentifier: OsirisLord.SubSync
 PackageVersion: $Version
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.4.0
+ManifestVersion: 1.28.0
 "@
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory "OsirisLord.SubSync.yaml"), $versionManifest + "`r`n", $utf8NoBom)
 
 $localeManifest = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
 PackageIdentifier: OsirisLord.SubSync
 PackageVersion: $Version
 PackageLocale: en-US
@@ -52,11 +56,13 @@ Tags:
   - audio
   - rust
 ManifestType: defaultLocale
-ManifestVersion: 1.4.0
+ManifestVersion: 1.28.0
 "@
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory "OsirisLord.SubSync.locale.en-US.yaml"), $localeManifest + "`r`n", $utf8NoBom)
 
 $installerManifest = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
 PackageIdentifier: OsirisLord.SubSync
 PackageVersion: $Version
 Platform:
@@ -81,7 +87,7 @@ Installers:
     InstallerUrl: $InstallerUrl
     InstallerSha256: $InstallerSha256
 ManifestType: installer
-ManifestVersion: 1.4.0
+ManifestVersion: 1.28.0
 "@
 [System.IO.File]::WriteAllText((Join-Path $OutputDirectory "OsirisLord.SubSync.installer.yaml"), $installerManifest + "`r`n", $utf8NoBom)
 
