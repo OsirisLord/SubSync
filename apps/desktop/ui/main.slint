@@ -610,6 +610,8 @@ export component MainWindow inherits Window {
     in-out property <bool> show-log: false;
     in-out property <string> update-status: "";
     in-out property <string> update-notes: "";
+    in-out property <float> update-progress: 0.0;
+    in-out property <bool> update-busy: false;
     in-out property <bool> pin-on-top: false;
     in-out property <string> theme-mode: "Follows system";
     in-out property <bool> check-updates-startup: true;
@@ -2377,27 +2379,32 @@ export component MainWindow inherits Window {
                 background: Theme.surface;
                 TouchArea { clicked => { } }
 
-                VerticalBox {
-                    padding: 20px;
-                    spacing: 10px;
-                    HorizontalBox {
-                        spacing: 12px;
-                        Rectangle {
-                            width: 56px;
-                            height: 56px;
-                            border-radius: 12px;
-                            background: Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            HorizontalBox {
-                                alignment: LayoutAlignment.center;
-                                Image {
-                                    source: @image-url("assets/logo/subsync-mark-256.png");
-                                    width: 46px;
-                                    height: 46px;
+                // Keep the About content reachable when the window is at its
+                // minimum height or release notes are long.
+                ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalBox {
+                        padding: 20px;
+                        spacing: 10px;
+                        HorizontalBox {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 56px;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                HorizontalBox {
+                                    alignment: LayoutAlignment.center;
+                                    Image {
+                                        source: @image-url("assets/logo/subsync-mark-256.png");
+                                        width: 46px;
+                                        height: 46px;
+                                    }
                                 }
                             }
-                        }
                         VerticalBox {
                             spacing: 2px;
                             alignment: LayoutAlignment.center;
@@ -2469,19 +2476,25 @@ export component MainWindow inherits Window {
                         AppButton {
                             label: "Check for updates";
                             compact: true;
+                            enabled: !root.update-busy;
                             clicked => { root.check-updates(); }
                         }
                         AppButton {
-                            label: "Install update";
+                            label: root.update-busy ? "Updating..." : "Install update";
                             compact: true;
+                            enabled: !root.update-busy;
                             clicked => { root.install-update(); }
                         }
                         AppButton {
                             label: "Releases page";
                             compact: true;
                             ghost: true;
+                            enabled: !root.update-busy;
                             clicked => { root.open-releases(); }
                         }
+                    }
+                    if root.update-progress > 0.0 || root.update-busy : ProgressBar {
+                        value: root.update-progress;
                     }
                     if root.update-status != "" : Text {
                         text: root.update-status;
@@ -2532,6 +2545,7 @@ export component MainWindow inherits Window {
                         }
                         Rectangle { horizontal-stretch: 1; background: transparent; }
                     }
+                }
                 }
             }
         }

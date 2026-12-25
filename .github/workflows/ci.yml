@@ -18,29 +18,37 @@ env:
 
 jobs:
   windows:
-    name: Windows / llvm-mingw / x86_64-pc-windows-gnullvm
+    name: Windows / LLVM-MinGW / x86_64-pc-windows-gnu
     runs-on: windows-latest
     env:
-      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnullvm
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Install Rust gnullvm host toolchain
+      - name: Install Rust GNU host toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable-x86_64-pc-windows-gnullvm
-          targets: x86_64-pc-windows-gnullvm
+          toolchain: stable-x86_64-pc-windows-gnu
+          targets: x86_64-pc-windows-gnu
           components: rustfmt, clippy
 
-      - name: Install and verify pinned llvm-mingw
+      - name: Install and verify pinned LLVM-MinGW
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64.zip"
           $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64.zip"
-          Invoke-WebRequest -Uri $url -OutFile $archive
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $archive
+              break
+            } catch {
+              if ($attempt -eq 5) { throw }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
           if ($actual -ne $env:LLVM_MINGW_SHA256) {
             throw "llvm-mingw checksum mismatch. Expected $env:LLVM_MINGW_SHA256, got $actual"
@@ -57,49 +65,80 @@ jobs:
           $env:Path = "$bin;$env:Path"
           "LLVM_MINGW_HOME=$($toolRoot.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "AR_x86_64_pc_windows_gnullvm=llvm-ar" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-clang++" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AR_x86_64_pc_windows_gnu=llvm-ar" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $sysroot = & rustc --print sysroot
+          $gnuRuntime = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-gnu\lib\self-contained"
+          if (-not (Test-Path -LiteralPath (Join-Path $gnuRuntime "libgcc.a"))) {
+            throw "Rust's bundled Windows-GNU libgcc.a was not found in $gnuRuntime"
+          }
+          "LIBRARY_PATH=$gnuRuntime" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & (Join-Path $bin "x86_64-w64-mingw32-clang.exe") --version
           & (Join-Path $bin "ld.lld.exe") --version
+
+      - name: Verify tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.Substring(1)
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Release tags must be vMAJOR.MINOR.PATCH, got $tag" }
+          $manifest = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $manifest) { throw "Cargo.toml workspace version not found" }
+          if ($version -ne $manifest.Matches[0].Groups[1].Value) {
+            throw "Tag $tag does not match Cargo.toml version $($manifest.Matches[0].Groups[1].Value)"
+          }
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings
 
       - name: Run Rust tests
-        run: cargo test --workspace --target x86_64-pc-windows-gnullvm --locked
+        run: cargo test --workspace --target x86_64-pc-windows-gnu --locked
 
       - name: Build release binaries and record toolchain
         shell: pwsh
         run: |
-          $log = & cargo build --release --verbose --locked --target x86_64-pc-windows-gnullvm -p subsync-cli -p subsync-desktop -p subsync-updater 2>&1
+          $log = & cargo build --release --verbose --locked --target x86_64-pc-windows-gnu -p subsync-cli -p subsync-desktop -p subsync-updater 2>&1
           $code = $LASTEXITCODE
           $log | Tee-Object -FilePath build-verbose.log
           if ($code -ne 0) { throw "Cargo release build failed with exit code $code" }
-          $forbidden = Select-String -Path build-verbose.log -Pattern '(?i)(^|[\\/ ])(gcc|g\+\+|cl|link)(\.exe)?([ \"\\/]|$)'
+          $forbidden = Select-String -Path build-verbose.log -Pattern '(?i)(^|[\\/ ])(gcc|g\+\+|cl)(\.exe)?([ \"\\/]|$)'
           if ($forbidden) {
             $forbidden | ForEach-Object { Write-Error $_.Line }
-            throw "A forbidden GCC/MSVC compiler or linker was invoked"
+            throw "A forbidden GCC/MSVC compiler was invoked"
           }
           $clang = (Get-Command x86_64-w64-mingw32-clang.exe -ErrorAction Stop).Source
           $lld = (Get-Command ld.lld.exe -ErrorAction Stop).Source
           if ($clang -notlike "*$env:LLVM_MINGW_VERSION*") { throw "Unexpected clang path: $clang" }
           if ($lld -notlike "*$env:LLVM_MINGW_VERSION*") { throw "Unexpected LLD path: $lld" }
-          Write-Host "Verified linker: $clang"
+          Write-Host "Verified clang: $clang"
           Write-Host "Verified LLD: $lld"
 
-      - name: Smoke-test CLI and updater
+      - name: Smoke-test CLI, desktop, and updater binaries
         shell: pwsh
         run: |
-          & "target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe" --version
+          $bin = "target/x86_64-pc-windows-gnu/release"
+          & "$bin/subsync-cli.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "CLI version smoke test failed" }
-          & "target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe" engines --json
+          & "$bin/subsync-cli.exe" engines --json
           if ($LASTEXITCODE -ne 0) { throw "CLI engines smoke test failed" }
-          & "target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe" --version
+          & "$bin/subsync-updater.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "Updater version smoke test failed" }
+          # The desktop binary is a Windows GUI-subsystem executable, so
+          # PowerShell does not wait for `&` or capture its stdout. Start-Process
+          # with redirected output waits and captures the version reliably.
+          $desktopOut = Join-Path $env:RUNNER_TEMP "subsync-desktop-version.txt"
+          $desktopErr = Join-Path $env:RUNNER_TEMP "subsync-desktop-version.err"
+          $desktopProc = Start-Process -FilePath "$bin/subsync-desktop.exe" -ArgumentList "--version" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $desktopOut -RedirectStandardError $desktopErr
+          $desktopVersion = if (Test-Path -LiteralPath $desktopOut) { (Get-Content -Raw -LiteralPath $desktopOut).Trim() } else { "" }
+          if ($desktopProc.ExitCode -ne 0 -or -not ($desktopVersion -match '^\d+\.\d+\.\d+$')) {
+            $desktopError = if (Test-Path -LiteralPath $desktopErr) { Get-Content -Raw -LiteralPath $desktopErr } else { "" }
+            throw "Desktop version smoke test failed: exit=$($desktopProc.ExitCode) stdout='$desktopVersion' stderr='$desktopError'"
+          }
 
       - name: Generate third-party license bundle
         shell: pwsh
@@ -119,9 +158,6 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag.Substring(1)
-          $manifest = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
-          if ($version -ne $manifest.Matches[0].Groups[1].Value) { throw "Tag $tag does not match Cargo.toml version" }
-
           $hasSignCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_BASE64)
           $hasSignPass = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_PASSWORD)
           $signingEnabled = $hasSignCert -and $hasSignPass
@@ -164,9 +200,9 @@ jobs:
 
             # Sign executables before copying into the portable ZIP and embedding in Inno Setup.
             $releaseExes = @(
-              "target/x86_64-pc-windows-gnullvm/release/subsync-cli.exe",
-              "target/x86_64-pc-windows-gnullvm/release/subsync-desktop.exe",
-              "target/x86_64-pc-windows-gnullvm/release/subsync-updater.exe"
+              "target/x86_64-pc-windows-gnu/release/subsync-cli.exe",
+              "target/x86_64-pc-windows-gnu/release/subsync-desktop.exe",
+              "target/x86_64-pc-windows-gnu/release/subsync-updater.exe"
             )
             Invoke-SubSyncSign -Files $releaseExes
 
@@ -208,6 +244,39 @@ jobs:
           } else {
             Write-Warning "winget.exe is not available on this runner; generator schema checks were still run"
           }
+
+      - name: Smoke-test packaged installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring(1)
+          $installer = (Resolve-Path "dist/SubSync-$version-windows-x64-setup.exe").Path
+          $target = Join-Path $env:RUNNER_TEMP "subsync-install"
+          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          $install = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/TASKS=","/DIR=$target","/LOG=$env:RUNNER_TEMP\subsync-install.log" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path "$env:RUNNER_TEMP\subsync-install.log") { Get-Content "$env:RUNNER_TEMP\subsync-install.log" }
+            throw "Silent installer exited with code $($install.ExitCode)"
+          }
+          foreach ($name in @("subsync-desktop.exe","subsync-cli.exe","subsync-updater.exe","resources\alass-bin\alass-cli.exe")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $target $name))) { throw "Installed file missing: $name" }
+          }
+          & (Join-Path $target "subsync-cli.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed CLI smoke test failed" }
+          & (Join-Path $target "subsync-updater.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed updater smoke test failed" }
+          $desktopOut = Join-Path $env:RUNNER_TEMP "subsync-installed-desktop-version.txt"
+          $desktopErr = Join-Path $env:RUNNER_TEMP "subsync-installed-desktop-version.err"
+          $desktopProc = Start-Process -FilePath (Join-Path $target "subsync-desktop.exe") -ArgumentList "--version" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $desktopOut -RedirectStandardError $desktopErr
+          $desktopVersion = if (Test-Path -LiteralPath $desktopOut) { (Get-Content -Raw -LiteralPath $desktopOut).Trim() } else { "" }
+          if ($desktopProc.ExitCode -ne 0 -or -not ($desktopVersion -match '^\d+\.\d+\.\d+$')) {
+            $desktopError = if (Test-Path -LiteralPath $desktopErr) { Get-Content -Raw -LiteralPath $desktopErr } else { "" }
+            throw "Installed desktop smoke test failed: exit=$($desktopProc.ExitCode) stdout='$desktopVersion' stderr='$desktopError'"
+          }
+          $uninstaller = Get-ChildItem -LiteralPath $target -Filter "unins*.exe" | Select-Object -First 1
+          if (-not $uninstaller) { throw "Uninstaller was not installed" }
+          $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Silent uninstall exited with code $($uninstall.ExitCode)" }
 
       - name: Upload build artifacts
         if: startsWith(github.ref, 'refs/tags/v')

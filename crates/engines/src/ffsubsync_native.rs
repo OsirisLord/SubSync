@@ -16,7 +16,7 @@ use rustfft::{FftPlanner, num_complex::Complex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use subsync_core::{EngineId, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus};
-use subsync_media::extract_audio_pcm_16k;
+use subsync_media::extract_audio_pcm_16k_cancellable;
 use subsync_subtitle::convert::parse_cues;
 use subsync_subtitle::encoding::{decode_bytes, encode_text};
 use subsync_subtitle::shift::shift_subtitle_text;
@@ -289,14 +289,14 @@ impl SyncEngine for NativeFfsubsyncEngine {
     }
 
     fn is_available(&self) -> bool {
-        subsync_platform::find_on_path("ffmpeg").is_some()
+        true
     }
 
     fn availability_detail(&self) -> String {
-        if self.is_available() {
-            "native rustfft engine ready (ffmpeg audio decoder fallback available)".into()
+        if subsync_platform::find_on_path("ffmpeg").is_some() {
+            "native rustfft engine ready (subtitle-to-subtitle, built-in audio decoding, and ffmpeg fallback)".into()
         } else {
-            "requires ffmpeg on PATH for audio decoding fallback".into()
+            "native rustfft engine ready for subtitles and built-in audio codecs (MP3, AAC/M4A/MP4, FLAC, WAV, Ogg Vorbis); ffmpeg not found for other codecs".into()
         }
     }
 
@@ -348,9 +348,14 @@ impl SyncEngine for NativeFfsubsyncEngine {
             let total_bins = (max_end as usize / BIN_MS) + 1;
             rasterize_cues(&ref_spans, total_bins, BIN_MS)
         } else {
-            let pcm = extract_audio_pcm_16k(&req.reference_path)?;
+            let pcm = extract_audio_pcm_16k_cancellable(&req.reference_path, cancel)?;
             if cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
+            }
+            if pcm.is_empty() {
+                return Err(EngineError::Failed(
+                    "no audio samples were decoded from the reference".into(),
+                ));
             }
             compute_energy_vad(&pcm)
         };

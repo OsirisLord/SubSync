@@ -1,41 +1,61 @@
 # Building SubSync for Windows
 
 Windows builds use the same toolchain locally and in GitHub Actions:
-`llvm-mingw` UCRT x64 plus Rust's `x86_64-pc-windows-gnullvm` target. Visual
+`llvm-mingw` UCRT x64 plus Rust's `x86_64-pc-windows-gnu` target. Visual
 Studio, MSVC Build Tools, `cl.exe`, and traditional MinGW GCC are not required
 or supported.
 
 ## Local prerequisites
 
 - Windows 10/11 x64
-- Rustup with the `stable-x86_64-pc-windows-gnullvm` host toolchain, `rustfmt`,
-  and `clippy`
+- Rustup with the `stable-x86_64-pc-windows-gnu` host toolchain, `rustfmt`,
+  `clippy`, and the `x86_64-pc-windows-gnu` target
 - The pinned `llvm-mingw` release `20261215`
-- Inno Setup 7 only when producing an installer locally
+- Inno Setup 6 or 7 only when producing an installer locally
 - `ffmpeg` and `ffprobe` on `PATH` for media files and embedded subtitles
+  outside the built-in Symphonia decoder
 
-Install the Rust target:
+Install the GNU host toolchain and target components (the 2026-12-25 local
+audit and GitHub Actions both use this toolchain) so proc-macros and build
+scripts stay on the same LLVM-MinGW path instead of using MSVC tools:
 
 ```powershell
-rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --component clippy,rustfmt
-rustup target add --toolchain stable-x86_64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
-$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
+rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy,rustfmt
+rustup target add --toolchain stable-x86_64-pc-windows-gnu x86_64-pc-windows-gnu
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 ```
 
 Download `llvm-mingw-20261215-ucrt-x86_64.zip` from the [official release],
 verify its SHA-256 against the release asset digest, and extract it to a path
-without needing administrator access, for example:
+without needing administrator access, then point the session at the toolchain:
 
 ```powershell
 $llvm = "C:\rust\llvm-mingw-20261215-ucrt-x86_64"
 $env:Path = "$llvm\bin;$env:Path"
+
+# The Windows-GNU target expects libgcc/libgcc_eh, which llvm-mingw does not
+# bundle. Let the linker search Rust's bundled Windows-GNU libraries as well.
+$sysroot = (rustc --print sysroot)
+$env:LIBRARY_PATH = "$sysroot\lib\rustlib\x86_64-pc-windows-gnu\lib\self-contained"
 ```
 
 The repository `.cargo/config.toml` selects `x86_64-w64-mingw32-clang` and
-`llvm-ar` for the gnullvm target. The gnullvm Rust host toolchain also keeps
-proc-macros and build scripts on the LLVM/clang path instead of falling back to
-a GNU or MSVC host linker. Confirm that the native tools resolve inside the
-llvm-mingw directory before building:
+`llvm-ar` for the `x86_64-pc-windows-gnu` target, and exports the matching
+`CC_x86_64_pc_windows_gnu`, `CXX_x86_64_pc_windows_gnu`, and
+`AR_x86_64_pc_windows_gnu` variables for C dependencies.
+
+`llvm-mingw` does not ship the GCC runtime archives (`libgcc.a`,
+`libgcc_eh.a`) that the `x86_64-pc-windows-gnu` target requests. Pointing
+`LIBRARY_PATH` at Rust's bundled Windows-GNU `self-contained` directory lets
+the pinned LLVM-MinGW `clang`/`lld` resolve those archives (plus the matching
+CRT/import libraries) without installing MSVC or standalone MinGW-w64 GCC.
+Setting it in the shell, rather than in the repository config, also covers
+proc-macro and build-script host links when the rustup host toolchain is
+`x86_64-pc-windows-gnu` itself. CI sets the same variable in
+`.github/workflows/ci.yml`.
+
+Confirm that the native tools resolve inside the llvm-mingw directory before
+building:
 
 ```powershell
 Get-Command x86_64-w64-mingw32-clang.exe
@@ -47,39 +67,52 @@ Get-Command ld.lld.exe
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings
-cargo test --workspace --target x86_64-pc-windows-gnullvm --locked
-cargo build --release --locked --target x86_64-pc-windows-gnullvm -p subsync-cli -p subsync-desktop -p subsync-updater
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings
+cargo test --workspace --target x86_64-pc-windows-gnu --locked
+cargo build --release --locked --target x86_64-pc-windows-gnu -p subsync-cli -p subsync-desktop -p subsync-updater
 ```
 
-Release binaries are written to
-`target\x86_64-pc-windows-gnullvm\release\`. The updater is
-`subsync-updater.exe`; it is bundled with both the portable ZIP and installer.
+The explicit `--target x86_64-pc-windows-gnu` build writes release binaries to
+`target\x86_64-pc-windows-gnu\release\`. The updater is `subsync-updater.exe`;
+it is bundled with both the portable ZIP and installer.
 
 ## Local installer
 
-Install Inno Setup 7, then run the following from the repository root after a
-release build. `THIRD_PARTY_LICENSES` should be regenerated first when the
-dependency graph changes:
+Install Inno Setup 6 or 7, then run the following from the repository root
+after a release build. `THIRD_PARTY_LICENSES` should be regenerated first when
+the dependency graph changes:
 
 ```powershell
 cargo install --locked --features cli cargo-about
 cargo about generate about.hbs -o THIRD_PARTY_LICENSES
+# Use the ISCC.exe path for your installed Inno Setup version (6 or 7):
 & "C:\Program Files\Inno Setup 7\ISCC.exe" `
   "/DMyAppVersion=0.1.2" packaging\windows\installer\subsync.iss
 ```
 
+The script reads `target\x86_64-pc-windows-gnu\release\` by default. Pass
+`"/DMyReleaseDir=<path>"` if the binaries were built into another directory.
+
 The installer is written to `dist\SubSync-0.1.2-windows-x64-setup.exe`.
+
+## Brand icon assets
+
+The flat mark geometry in
+`apps\desktop\ui\assets\logo\subsync-mark.svg` is the single source for the
+titlebar/sidebar/About logo, the README wordmark, the 256 px PNG, and the
+multi-size `.ico` used by the desktop executable and Inno Setup installer.
+The raster assets are checked in; there is no Python, Node, or .NET build step.
 
 ## GitHub Actions
 
-- `ci.yml` runs formatting, Clippy, tests, a verbose gnullvm release build,
-  compiler/linker verification, and binary smoke tests on pushes, pull
-  requests, tags, and manual runs.
+- `ci.yml` runs formatting, Clippy, tests, a verbose `x86_64-pc-windows-gnu`
+  release build, compiler/linker verification, and binary smoke tests on
+  pushes, pull requests, tags, and manual runs.
 - A `vMAJOR.MINOR.PATCH` tag must match `[workspace.package].version` in
   `Cargo.toml`. A matching tag builds the installer and portable ZIP, creates
-  SHA-256 files, generates WinGet manifests, and publishes a non-draft GitHub
-  Release with release notes.
+  SHA-256 files, generates and self-validates WinGet manifests, smoke-tests a
+  silent install/uninstall, and publishes a non-draft GitHub Release with
+  release notes.
 - `docker.yml` builds both Dockerfiles on GitHub-hosted Linux runners. Docker
   is not required for ordinary Windows development.
 
@@ -116,8 +149,14 @@ each file with `signtool verify /pa`, scrubs the temporary `.pfx` from
 manifests. For **Azure Trusted Signing** (no `.pfx`), replace
 `Invoke-SubSyncSign` with `azure/artifact-signing-action`.
 
+Signing is **not** currently configured: the repository has no evidence of
+`WINDOWS_SIGN_*` secrets, so releases stay unsigned until the maintainer adds a
+valid certificate. See [`SECURITY.md`](SECURITY.md) for the manual steps.
+
 See [`packaging/winget/README.md`](packaging/winget/README.md) for submitting
-generated manifests to `microsoft/winget-pkgs`.
+generated manifests to `microsoft/winget-pkgs`. Generating manifests in CI is
+not the same as being listed in WinGet: until the manifest is merged upstream,
+`winget install OsirisLord.SubSync` will not find the package.
 
 ### Platform scope
 

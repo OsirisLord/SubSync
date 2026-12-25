@@ -1,5 +1,13 @@
-# The only supported Windows target for local and release builds.
-# Keep the executable names on PATH so paths containing spaces continue to work.
-[target.x86_64-pc-windows-gnullvm]
+# The only supported Windows target for local and release builds. Pass
+# `--target x86_64-pc-windows-gnu` explicitly so Linux/Docker builds keep using
+# their host target. Linker and archiver come from the pinned LLVM-MinGW
+# toolchain on PATH (see BUILDING.md); keep executable names on PATH so paths
+# with spaces work.
+[target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-clang"
 ar = "llvm-ar"
+
+[env]
+CC_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-clang"
+CXX_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-clang++"
+AR_x86_64_pc_windows_gnu = "llvm-ar"

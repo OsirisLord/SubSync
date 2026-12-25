@@ -10,11 +10,16 @@ Run from a Windows checkout with the pinned `llvm-mingw` toolchain configured as
 described in [BUILDING.md](BUILDING.md):
 
 ```powershell
-$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+$llvm = "C:\rust\llvm-mingw-20261215-ucrt-x86_64"
+$env:Path = "$llvm\bin;$env:Path"
+$sysroot = (rustc --print sysroot)
+$env:LIBRARY_PATH = "$sysroot\lib\rustlib\x86_64-pc-windows-gnu\lib\self-contained"
+
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnullvm --locked -- -D warnings
-cargo test --workspace --target x86_64-pc-windows-gnullvm --locked
-cargo build --release --locked --target x86_64-pc-windows-gnullvm -p subsync-cli -p subsync-desktop -p subsync-updater
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings
+cargo test --workspace --target x86_64-pc-windows-gnu --locked
+cargo build --release --locked --target x86_64-pc-windows-gnu -p subsync-cli -p subsync-desktop -p subsync-updater
 ```
 
 The tests must cover subtitle parsing and conversion, pairing and shift logic,
@@ -49,7 +54,7 @@ environment-dependent limitation in the release evidence.
 
 For a release candidate:
 
-1. Build the three release executables for `x86_64-pc-windows-gnullvm`.
+1. Build the three release executables for `x86_64-pc-windows-gnu`.
 2. Build the portable ZIP and verify it contains the three executables,
    license files, and `resources/alass-bin/alass-cli.exe`.
 3. Compile the Inno Setup installer with the version matching `Cargo.toml`.

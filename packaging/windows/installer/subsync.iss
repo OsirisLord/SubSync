@@ -1,11 +1,19 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ; Copyright (c) 2026 SubSync Contributors
 ; SubSync Packaging — Windows Inno Setup Script (ADR-004 & ADR-005)
-; Built in GitHub Actions against x86_64-pc-windows-gnullvm release artifacts.
+; Built in GitHub Actions against x86_64-pc-windows-gnu release artifacts
+; produced with the pinned LLVM-MinGW toolchain.
 ; Pass /DMyAppVersion=<semver> (without leading "v") when invoking ISCC.
 
 #ifndef MyAppVersion
 #define MyAppVersion "0.1.2"
+#endif
+
+; `cargo build --release --target x86_64-pc-windows-gnu` writes to
+; target\x86_64-pc-windows-gnu\release. Pass /DMyReleaseDir=<path> if artifacts
+; were built into a different directory.
+#ifndef MyReleaseDir
+#define MyReleaseDir "..\..\..\target\x86_64-pc-windows-gnu\release"
 #endif
 
 [Setup]
@@ -43,9 +51,9 @@ CloseApplicationsFilter=subsync-desktop.exe,subsync-cli.exe
 RestartApplications=yes
 
 [Files]
-Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\..\target\x86_64-pc-windows-gnullvm\release\subsync-updater.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+Source: "{#MyReleaseDir}\subsync-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyReleaseDir}\subsync-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyReleaseDir}\subsync-updater.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "..\..\..\resources\alass-bin\alass-cli.exe"; DestDir: "{app}\resources\alass-bin"; Flags: ignoreversion
 Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

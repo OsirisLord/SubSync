@@ -66,6 +66,9 @@ pub struct ReleaseInfo {
 pub struct ReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
+    /// Size in bytes reported by the GitHub release API (0 when unknown).
+    #[serde(default)]
+    pub size: u64,
 }
 
 #[must_use]
@@ -98,6 +101,35 @@ pub fn download_verified_installer(
     release: &ReleaseInfo,
     destination_dir: &Path,
 ) -> Result<PathBuf, UpdateError> {
+    download_verified_installer_with_progress(release, destination_dir, |_, _| {})
+}
+
+/// Download and verify the installer while reporting byte progress.
+///
+/// `on_progress(downloaded_bytes, total_bytes)` is invoked as the download
+/// grows; `total_bytes` is the asset size reported by the release API, or `0`
+/// when it is not known.
+pub fn download_verified_installer_with_progress(
+    release: &ReleaseInfo,
+    destination_dir: &Path,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, UpdateError> {
+    download_verified_installer_with_policy(
+        release,
+        destination_dir,
+        &validate_download_url,
+        false,
+        &mut { on_progress },
+    )
+}
+
+fn download_verified_installer_with_policy(
+    release: &ReleaseInfo,
+    destination_dir: &Path,
+    validate_url: &dyn Fn(&str) -> Result<(), UpdateError>,
+    allow_http: bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<PathBuf, UpdateError> {
     validate_stable_release(release)?;
     let version = normalized_version(&release.tag)
         .ok_or_else(|| UpdateError::InvalidMetadata("invalid release tag".into()))?;
@@ -105,8 +137,8 @@ pub fn download_verified_installer(
     let checksum_name = format!("{installer_name}.sha256");
     let installer = unique_asset(release, &installer_name)?;
     let checksum = unique_asset(release, &checksum_name)?;
-    validate_download_url(&installer.browser_download_url)?;
-    validate_download_url(&checksum.browser_download_url)?;
+    validate_url(&installer.browser_download_url)?;
+    validate_url(&checksum.browser_download_url)?;
 
     fs::create_dir_all(destination_dir)?;
     let nonce = SystemTime::now()
@@ -118,15 +150,106 @@ pub fn download_verified_installer(
     let installer_path = work_dir.join(&installer_name);
     let checksum_path = work_dir.join(&checksum_name);
 
+    let total = installer.size;
     let result = (|| {
-        download_file(&installer.browser_download_url, &installer_path, 300)?;
-        download_file(&checksum.browser_download_url, &checksum_path, 30)?;
+        download_file_inner(
+            &installer.browser_download_url,
+            &installer_path,
+            300,
+            total,
+            allow_http,
+            on_progress,
+        )?;
+        download_file_inner(
+            &checksum.browser_download_url,
+            &checksum_path,
+            30,
+            0,
+            allow_http,
+            &mut |_, _| {},
+        )?;
         verify_checksum(&installer_path, &checksum_path, &installer_name)?;
         Ok(installer_path.clone())
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&work_dir);
     }
+    result
+}
+
+/// Re-verify an installer that was already downloaded by the desktop app.
+///
+/// The filename must match the release's expected installer asset and its
+/// SHA-256 is checked against the release's `.sha256` asset before use.
+pub fn verify_downloaded_installer(
+    release: &ReleaseInfo,
+    installer_path: &Path,
+) -> Result<(), UpdateError> {
+    verify_downloaded_installer_with_progress(release, installer_path, |_, _| {})
+}
+
+/// Re-verify an already downloaded installer while reporting checksum progress.
+pub fn verify_downloaded_installer_with_progress(
+    release: &ReleaseInfo,
+    installer_path: &Path,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<(), UpdateError> {
+    verify_downloaded_installer_with_policy(
+        release,
+        installer_path,
+        &validate_download_url,
+        false,
+        &mut { on_progress },
+    )
+}
+
+fn verify_downloaded_installer_with_policy(
+    release: &ReleaseInfo,
+    installer_path: &Path,
+    validate_url: &dyn Fn(&str) -> Result<(), UpdateError>,
+    allow_http: bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), UpdateError> {
+    validate_stable_release(release)?;
+    let version = normalized_version(&release.tag)
+        .ok_or_else(|| UpdateError::InvalidMetadata("invalid release tag".into()))?;
+    let installer_name = format!("SubSync-{version}{INSTALLER_SUFFIX}");
+    if installer_path.file_name().and_then(|name| name.to_str()) != Some(installer_name.as_str()) {
+        return Err(UpdateError::InvalidMetadata(format!(
+            "unexpected installer filename: {}",
+            installer_path.display()
+        )));
+    }
+    let metadata = fs::metadata(installer_path)?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(UpdateError::MissingInstaller);
+    }
+    let checksum_name = format!("{installer_name}.sha256");
+    let checksum = unique_asset(release, &checksum_name)?;
+    validate_url(&checksum.browser_download_url)?;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let work_dir = std::env::temp_dir()
+        .join("SubSync")
+        .join(format!(".subsync-checksum-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&work_dir)?;
+    let checksum_path = work_dir.join(&checksum_name);
+    let result = (|| {
+        let total = checksum.size;
+        download_file_inner(
+            &checksum.browser_download_url,
+            &checksum_path,
+            30,
+            total,
+            allow_http,
+            on_progress,
+        )?;
+        verify_checksum(installer_path, &checksum_path, &installer_name)
+    })();
+    let _ = fs::remove_dir_all(&work_dir);
     result
 }
 
@@ -232,15 +355,68 @@ fn sha256_file(path: &Path) -> Result<String, UpdateError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn download_file(url: &str, destination: &Path, timeout_seconds: u64) -> Result<(), UpdateError> {
-    validate_download_url(url)?;
+fn download_file_inner(
+    url: &str,
+    destination: &Path,
+    timeout_seconds: u64,
+    total: u64,
+    allow_http: bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), UpdateError> {
     let partial = destination.with_extension("download");
-    let output = curl_command(url, &partial, timeout_seconds)?;
-    if !output.status.success() {
+    let proto = if allow_http { "=http,https" } else { "=https" };
+    let mut command = silent_command("curl");
+    command
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--proto",
+            proto,
+            "--proto-redir",
+            proto,
+            "--retry",
+            "3",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            &timeout_seconds.to_string(),
+            "-o",
+        ])
+        .arg(&partial)
+        .arg("--")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(UpdateError::StartCurl)?;
+    let mut last_reported = 0_u64;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(UpdateError::Io)? {
+            break status;
+        }
+        if let Ok(metadata) = fs::metadata(&partial) {
+            let downloaded = metadata.len();
+            if downloaded > last_reported {
+                last_reported = downloaded;
+                on_progress(downloaded, total);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    };
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    if !status.success() {
         let _ = fs::remove_file(&partial);
-        return Err(UpdateError::CurlFailed(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ));
+        return Err(UpdateError::CurlFailed(stderr.trim().to_string()));
+    }
+    let downloaded = fs::metadata(&partial).map_or(0, |meta| meta.len());
+    if downloaded != last_reported {
+        on_progress(downloaded, total);
     }
     fs::rename(partial, destination)?;
     Ok(())
@@ -281,39 +457,6 @@ fn curl_bytes(url: &str, timeout_seconds: u64) -> Result<Vec<u8>, UpdateError> {
         ));
     }
     Ok(output.stdout)
-}
-
-fn curl_command(
-    url: &str,
-    destination: &Path,
-    timeout_seconds: u64,
-) -> Result<std::process::Output, UpdateError> {
-    validate_download_url(url)?;
-    silent_command("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--max-redirs",
-            "5",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--retry",
-            "3",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            &timeout_seconds.to_string(),
-            "-o",
-        ])
-        .arg(destination)
-        .arg("--")
-        .arg(url)
-        .output()
-        .map_err(UpdateError::StartCurl)
 }
 
 fn validate_stable_release(release: &ReleaseInfo) -> Result<(), UpdateError> {
@@ -414,6 +557,7 @@ fn parse_version(raw: &str) -> [u64; 3] {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn compares_versions() {
@@ -609,10 +753,12 @@ mod tests {
                 ReleaseAsset {
                     name: "SubSync-0.2.0-windows-x64-setup.exe".into(),
                     browser_download_url: "https://github.com/OsirisLord/SubSync/releases/download/v0.2.0/SubSync-0.2.0-windows-x64-setup.exe".into(),
+                    size: 1024,
                 },
                 ReleaseAsset {
                     name: "SubSync-0.2.0-windows-x64-setup.exe.sha256".into(),
                     browser_download_url: "https://github.com/OsirisLord/SubSync/releases/download/v0.2.0/SubSync-0.2.0-windows-x64-setup.exe.sha256".into(),
+                    size: 80,
                 },
             ],
         };
@@ -655,5 +801,232 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".subsync-update-")
         }));
+    }
+
+    /// Minimal HTTP/1.1 fixture server for a local controlled update feed.
+    /// It keeps serving until the test sets the stop flag so curl retries are
+    /// handled reliably.
+    fn serve_local_feed(
+        routes: Vec<(&'static str, Vec<u8>)>,
+    ) -> (
+        String,
+        std::sync::Arc<AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let started = Instant::now();
+            while !stop_thread.load(Ordering::Relaxed)
+                && started.elapsed() < Duration::from_secs(20)
+            {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        // Accepted sockets can inherit nonblocking mode on
+                        // Windows; switch to blocking reads with a timeout so
+                        // the request is fully received before routing.
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut request = Vec::new();
+                        let mut chunk = [0_u8; 1024];
+                        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(read) => request.extend_from_slice(&chunk[..read]),
+                                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                                Err(_) => break,
+                            }
+                        }
+                        let request = String::from_utf8_lossy(&request);
+                        let path = request
+                            .lines()
+                            .next()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body): (&str, &[u8]) = routes
+                            .iter()
+                            .find(|(route, _)| *route == path)
+                            .map_or(("404 Not Found", &[][..]), |(_, body)| {
+                                ("200 OK", body.as_slice())
+                            });
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                        // Give curl time to read the response before the
+                        // loopback socket is closed; closing immediately can
+                        // surface as WSAECONNABORTED on Windows.
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (base, stop, handle)
+    }
+
+    fn local_release(base: &str, installer_size: u64) -> ReleaseInfo {
+        ReleaseInfo {
+            tag: "v0.2.0".into(),
+            draft: false,
+            prerelease: false,
+            body: String::new(),
+            assets: vec![
+                ReleaseAsset {
+                    name: "SubSync-0.2.0-windows-x64-setup.exe".into(),
+                    browser_download_url: format!("{base}/SubSync-0.2.0-windows-x64-setup.exe"),
+                    size: installer_size,
+                },
+                ReleaseAsset {
+                    name: "SubSync-0.2.0-windows-x64-setup.exe.sha256".into(),
+                    browser_download_url: format!(
+                        "{base}/SubSync-0.2.0-windows-x64-setup.exe.sha256"
+                    ),
+                    size: 80,
+                },
+            ],
+        }
+    }
+
+    fn local_policy(base: &str) -> impl Fn(&str) -> Result<(), UpdateError> + use<> {
+        let prefix = base.to_string();
+        move |url: &str| {
+            if url.starts_with(&prefix) {
+                Ok(())
+            } else {
+                Err(UpdateError::UnsafeUrl(url.into()))
+            }
+        }
+    }
+
+    #[test]
+    fn local_controlled_feed_reports_progress_and_verifies_installer() {
+        let installer = vec![0x5Au8; 96 * 1024];
+        let mut hasher = Sha256::new();
+        hasher.update(&installer);
+        let checksum = format!(
+            "{}  SubSync-0.2.0-windows-x64-setup.exe\n",
+            hex::encode(hasher.finalize())
+        )
+        .into_bytes();
+        let (base, stop, handle) = serve_local_feed(vec![
+            ("/SubSync-0.2.0-windows-x64-setup.exe", installer.clone()),
+            ("/SubSync-0.2.0-windows-x64-setup.exe.sha256", checksum),
+        ]);
+        let release = local_release(&base, installer.len() as u64);
+        let dir = tempfile::tempdir().unwrap();
+        let mut progress = Vec::new();
+        let path = download_verified_installer_with_policy(
+            &release,
+            dir.path(),
+            &local_policy(&base),
+            true,
+            &mut |downloaded, total| progress.push((downloaded, total)),
+        )
+        .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), installer);
+        assert!(!progress.is_empty());
+        assert_eq!(
+            progress.last().copied(),
+            Some((installer.len() as u64, installer.len() as u64))
+        );
+
+        // Re-verification (used when the updater receives --installer) must
+        // accept the same downloaded installer from a controlled checksum feed.
+        let mut hasher = Sha256::new();
+        hasher.update(&installer);
+        let checksum = format!(
+            "{}  SubSync-0.2.0-windows-x64-setup.exe\n",
+            hex::encode(hasher.finalize())
+        )
+        .into_bytes();
+        let checksum_size = checksum.len() as u64;
+        let (base, stop, handle) = serve_local_feed(vec![(
+            "/SubSync-0.2.0-windows-x64-setup.exe.sha256",
+            checksum,
+        )]);
+        let mut release = local_release(&base, installer.len() as u64);
+        release.assets[1].size = checksum_size;
+        verify_downloaded_installer_with_policy(
+            &release,
+            &path,
+            &local_policy(&base),
+            true,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn local_controlled_feed_rejects_tampered_checksum_and_cleans_up() {
+        let installer = vec![0x7Eu8; 32 * 1024];
+        let checksum =
+            format!("{}  SubSync-0.2.0-windows-x64-setup.exe\n", "0".repeat(64)).into_bytes();
+        let (base, stop, handle) = serve_local_feed(vec![
+            ("/SubSync-0.2.0-windows-x64-setup.exe", installer.clone()),
+            ("/SubSync-0.2.0-windows-x64-setup.exe.sha256", checksum),
+        ]);
+        let release = local_release(&base, installer.len() as u64);
+        let dir = tempfile::tempdir().unwrap();
+        let error = download_verified_installer_with_policy(
+            &release,
+            dir.path(),
+            &local_policy(&base),
+            true,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        assert!(matches!(error, UpdateError::ChecksumMismatch { .. }));
+        assert!(!dir.path().read_dir().unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".subsync-update-")
+        }));
+    }
+
+    #[test]
+    fn verify_downloaded_installer_rejects_unexpected_names_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let bogus = dir.path().join("other.exe");
+        fs::write(&bogus, b"not the installer").unwrap();
+        let release = ReleaseInfo {
+            tag: "v0.2.0".into(),
+            draft: false,
+            prerelease: false,
+            body: String::new(),
+            assets: Vec::new(),
+        };
+        assert!(matches!(
+            verify_downloaded_installer(&release, &bogus),
+            Err(UpdateError::InvalidMetadata(_))
+        ));
+        let expected_name = dir.path().join("SubSync-0.2.0-windows-x64-setup.exe");
+        fs::write(&expected_name, b"not the installer").unwrap();
+        // Valid filename but no matching checksum asset: rejected before network.
+        assert!(matches!(
+            verify_downloaded_installer(&release, &expected_name),
+            Err(UpdateError::MissingInstaller)
+        ));
     }
 }

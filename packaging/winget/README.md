@@ -4,7 +4,8 @@ The release workflow generates the three-file WinGet manifest set after the
 Inno Setup installer has been built (and Authenticode-signed, if signing secrets
 are configured) and its SHA-256 is known. It validates the generated directory
 with `winget validate` when `winget.exe` is available on the hosted runner,
-then publishes the YAML files alongside the release assets.
+then publishes the YAML files alongside the release assets. Generated manifests use
+WinGet manifest schema `1.28.0` with matching YAML language-server schema headers.
 
 ## Generate and validate locally
 

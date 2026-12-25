@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" role="img" aria-label="SubSync">
+  <rect width="64" height="64" rx="14" fill="#0B1220"/>
+  <rect x="12" y="15" width="40" height="9" rx="4.5" fill="#F8FAFC"/>
+  <rect x="12" y="28" width="28" height="9" rx="4.5" fill="#94A3B8"/>
+  <rect x="44" y="28" width="8" height="9" rx="3" fill="#2DD4BF"/>
+  <rect x="12" y="41" width="20" height="9" rx="4.5" fill="#2DD4BF"/>
+  <text x="80" y="43" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700" fill="#F8FAFC">Sub<tspan fill="#2DD4BF">Sync</tspan></text>
+</svg>

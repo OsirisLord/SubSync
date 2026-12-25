@@ -82,6 +82,14 @@ pub trait SyncEngine: Send + Sync {
     fn capabilities(&self) -> EngineCapabilities;
     fn is_available(&self) -> bool;
     fn availability_detail(&self) -> String;
+
+    /// Whether this engine can run against a specific reference kind on this
+    /// machine. Engines whose external requirements depend on the reference
+    /// kind (for example, audio extraction for video/audio references) override
+    /// this so a native path can remain available without optional tools.
+    fn is_available_for(&self, ref_kind: ReferenceKind) -> bool {
+        self.is_available() && self.capabilities().supports(ref_kind)
+    }
     fn synchronize(
         &self,
         req: &SyncRequest,

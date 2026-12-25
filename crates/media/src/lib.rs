@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use subsync_platform::{find_on_path, run_command_cancellable, silent_command};
 use thiserror::Error;
 
+mod native_audio;
+pub use native_audio::{TARGET_SAMPLE_RATE, has_native_audio_track};
+
 /// Errors raised by media probing or extraction.
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -450,14 +453,49 @@ pub fn convert_audio_to_mp4_cancellable(
     })
 }
 
-/// Extract mono 16 kHz 16-bit signed LE PCM via `ffmpeg` (fallback for AC3/DTS/unsupported codecs).
+/// Extract mono 16 kHz 16-bit signed LE PCM.
+///
+/// Common codecs and containers (MP3, AAC/M4A/MP4, FLAC, WAV, Ogg Vorbis, and
+/// MKV with those audio codecs) are decoded in pure Rust via Symphonia. When
+/// the built-in decoder cannot handle the stream (for example AC3 or DTS), the
+/// optional `ffmpeg` executable on `PATH` is used as a fallback.
 pub fn extract_audio_pcm_16k(video_path: &Path) -> Result<Vec<i16>, MediaError> {
-    let ffmpeg = find_on_path("ffmpeg").ok_or_else(|| MediaError::ToolMissing("ffmpeg".into()))?;
-    let output = silent_command(ffmpeg)
+    let cancel = AtomicBool::new(false);
+    extract_audio_pcm_16k_cancellable(video_path, &cancel)
+}
+
+/// Cancellable variant of [`extract_audio_pcm_16k`].
+///
+/// On cancellation this returns an empty buffer; callers are expected to check
+/// their cancellation flag before using the result.
+pub fn extract_audio_pcm_16k_cancellable(
+    video_path: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<i16>, MediaError> {
+    match native_audio::decode_audio_native_16k(video_path, cancel) {
+        Ok(samples) if !samples.is_empty() => return Ok(samples),
+        Ok(_) => return Ok(Vec::new()),
+        Err(MediaError::Io(err)) => return Err(MediaError::Io(err)),
+        Err(MediaError::Unsupported(_)) => {}
+        Err(err) => return Err(err),
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+
+    let ffmpeg = find_on_path("ffmpeg").ok_or_else(|| {
+        MediaError::Unsupported(
+            "this audio codec needs ffmpeg on PATH (built-in decoder supports MP3, AAC/M4A/MP4, FLAC, WAV, Ogg Vorbis and MKV with those codecs)".into(),
+        )
+    })?;
+    let mut command = silent_command(ffmpeg);
+    command
         .args(["-v", "error", "-i"])
         .arg(video_path)
-        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
-        .output()?;
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]);
+    let Some(output) = run_command_cancellable(&mut command, cancel)? else {
+        return Ok(Vec::new());
+    };
 
     if !output.status.success() {
         return Err(MediaError::SubprocessFailed {
