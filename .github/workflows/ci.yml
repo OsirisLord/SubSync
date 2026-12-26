@@ -239,8 +239,11 @@ jobs:
           }
           & packaging/winget/New-Manifest.ps1 -Version $version -InstallerUrl "https://github.com/OsirisLord/SubSync/releases/download/$tag/SubSync-$version-windows-x64-setup.exe" -InstallerSha256 ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash) -OutputDirectory dist/winget
           if (Get-Command winget -ErrorAction SilentlyContinue) {
-            winget validate --manifest dist/winget
-            if ($LASTEXITCODE -ne 0) { throw "WinGet manifest validation failed" }
+            $validateOutput = & winget validate --manifest dist/winget 2>&1
+            $validateCode = $LASTEXITCODE
+            $validateOutput | ForEach-Object { Write-Host $_ }
+            $warningsOnly = ($validateCode -ne 0) -and (($validateOutput -join "`n") -match 'Manifest validation succeeded with warnings\.') -and -not (($validateOutput -join "`n") -match 'Manifest Error:')
+            if ($validateCode -ne 0 -and -not $warningsOnly) { throw "WinGet manifest validation failed" }
           } else {
             Write-Warning "winget.exe is not available on this runner; generator schema checks were still run"
           }
