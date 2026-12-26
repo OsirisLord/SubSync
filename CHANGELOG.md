@@ -71,6 +71,10 @@ All notable changes to SubSync are listed here. Versions follow
   `extra_data` for MP4/M4A and in `channel_layout` for MKV instead of
   `channels`; the native decoder now accepts those tracks, with checked-in
   AAC-LC M4A/MKV fixtures and regression tests.
+- **Release WinGet validation:** generated manifests use schema `1.12.0`
+  (accepted by `winget-pkgs` and older winget clients), and CI accepts
+  warnings-only exits from preinstalled runner `winget` while still failing on
+  manifest errors.
 
 ### Changed
 

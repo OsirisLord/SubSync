@@ -5,7 +5,8 @@ Inno Setup installer has been built (and Authenticode-signed, if signing secrets
 are configured) and its SHA-256 is known. It validates the generated directory
 with `winget validate` when `winget.exe` is available on the hosted runner,
 then publishes the YAML files alongside the release assets. Generated manifests use
-WinGet manifest schema `1.28.0` with matching YAML language-server schema headers.
+WinGet manifest schema `1.12.0` with matching YAML language-server schema headers
+(accepted by `microsoft/winget-pkgs` and compatible with older winget clients).
 
 ## Generate and validate locally
 
