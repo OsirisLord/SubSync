@@ -3,7 +3,7 @@
 1. Work on a feature branch — do not commit directly to `main`.
 2. Every new file must include an **SPDX license header** (`GPL-3.0-or-later` by default). Files in `crates/engines/*` must also include a **Provenance:** line (`original` or `ported from <project, license>`).
 3. Follow **RED → GREEN → REFACTOR** (TDD).
-4. Run quality gates using the pinned `llvm-mingw` / `x86_64-pc-windows-gnu` toolchain (see [`BUILDING.md`](BUILDING.md)) before opening a PR:
+4. Run quality gates using the pinned `llvm-mingw` / `x86_64-pc-windows-gnu` toolchain (see [`docs/BUILDING.md`](docs/BUILDING.md)) before opening a PR:
    ```powershell
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings

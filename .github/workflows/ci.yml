@@ -90,6 +90,47 @@ jobs:
             throw "Tag $tag does not match Cargo.toml version $($manifest.Matches[0].Groups[1].Value)"
           }
 
+      - name: Verify icon and UI asset integrity
+        shell: pwsh
+        run: |
+          $required = @(
+            "apps/desktop/ui/assets/logo/subsync-mark.svg",
+            "apps/desktop/ui/assets/logo/subsync-mark-256.png",
+            "apps/desktop/ui/assets/logo/subsync-wordmark.svg",
+            "apps/desktop/ui/assets/icons/subsync.ico"
+          )
+          foreach ($item in $required) {
+            if (-not (Test-Path -LiteralPath $item)) { throw "Missing brand asset: $item" }
+          }
+          # Ensure every @image-url(...) in main.slint resolves to a real file.
+          $slintDir = "apps/desktop/ui"
+          $matches = Select-String -Path "$slintDir/main.slint" -Pattern '@image-url\("([^"]+)"\)' -AllMatches
+          foreach ($m in $matches.Matches) {
+            $rel = $m.Groups[1].Value
+            $full = Join-Path $slintDir $rel
+            if (-not (Test-Path -LiteralPath $full)) {
+              throw "Broken Slint image-url reference: $rel ($full)"
+            }
+          }
+          # Ensure subsync.ico contains multi-size frames covering 100%-200% DPI.
+          $bytes = [System.IO.File]::ReadAllBytes("apps/desktop/ui/assets/icons/subsync.ico")
+          $reserved = [BitConverter]::ToUInt16($bytes, 0)
+          $type = [BitConverter]::ToUInt16($bytes, 2)
+          $count = [BitConverter]::ToUInt16($bytes, 4)
+          if ($reserved -ne 0 -or $type -ne 1 -or $count -lt 6) {
+            throw "Invalid or incomplete subsync.ico header: reserved=$reserved type=$type count=$count"
+          }
+          $sizes = for ($i = 0; $i -lt $count; $i++) {
+            $w = $bytes[6 + $i * 16]
+            if ($w -eq 0) { 256 } else { [int]$w }
+          }
+          foreach ($need in @(16, 24, 32, 48, 256)) {
+            if ($sizes -notcontains $need) {
+              throw "subsync.ico is missing required ${need}px frame (found: $($sizes -join ', '))"
+            }
+          }
+          Write-Host "Verified brand assets, Slint image URLs, and ICO frames: $($sizes -join ', ') px"
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -237,6 +278,26 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
             "$hash  $($file.Name)" | Set-Content -LiteralPath "$($file.FullName).sha256" -Encoding ascii
           }
+          # Verify updater manifest compatibility (exact filenames expected by subsync-updater).
+          $expectedInstaller = "dist/SubSync-$version-windows-x64-setup.exe"
+          $expectedChecksum = "$expectedInstaller.sha256"
+          if (-not (Test-Path -LiteralPath $expectedInstaller)) {
+            throw "Updater-required installer missing: $expectedInstaller"
+          }
+          if (-not (Test-Path -LiteralPath $expectedChecksum)) {
+            throw "Updater-required checksum missing: $expectedChecksum"
+          }
+          $checksumLine = (Get-Content -Raw -LiteralPath $expectedChecksum).Trim()
+          if ($checksumLine -notmatch "^[0-9a-f]{64}  SubSync-$([regex]::Escape($version))-windows-x64-setup\.exe$") {
+            throw "Checksum file format is incompatible with subsync-updater: '$checksumLine'"
+          }
+          # Extract user-friendly release notes for this tag from CHANGELOG.md.
+          $changelog = Get-Content -Raw -LiteralPath "CHANGELOG.md"
+          $sectionPattern = "(?ms)^## $([regex]::Escape($version))[^\r\n]*\r?\n(.*?)(?=^## |\z)"
+          $notesMatch = [regex]::Match($changelog, $sectionPattern)
+          $notesText = if ($notesMatch.Success) { $notesMatch.Groups[1].Value.Trim() } else { "See CHANGELOG.md for details." }
+          [System.IO.File]::WriteAllText("dist/RELEASE_NOTES.md", $notesText + "`n", [System.Text.UTF8Encoding]::new($false))
+          Write-Host "Prepared updater-compatible artifacts and dist/RELEASE_NOTES.md for v$version"
           & packaging/winget/New-Manifest.ps1 -Version $version -InstallerUrl "https://github.com/OsirisLord/SubSync/releases/download/$tag/SubSync-$version-windows-x64-setup.exe" -InstallerSha256 ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash) -OutputDirectory dist/winget
           if (Get-Command winget -ErrorAction SilentlyContinue) {
             $validateOutput = & winget validate --manifest dist/winget 2>&1
@@ -330,7 +391,8 @@ jobs:
         with:
           draft: false
           prerelease: false
-          generate_release_notes: true
+          body_path: dist/RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             dist/*.zip
             dist/*.exe

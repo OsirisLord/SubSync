@@ -43,7 +43,7 @@ use subsync_subtitle::encoding::{decode_bytes, normalize_bytes};
 use subsync_subtitle::repair::{RepairOptions, RepairReport, scan_cues};
 use subsync_subtitle::retime::fps_factor;
 use subsync_subtitle::shift::format_hms_ms;
-use ui::{BatchRow, EmbeddedRow, FlowState, MainWindow, RecentRow, StatusKind};
+use ui::{BatchRow, EmbeddedRow, FlowState, MainWindow, RecentRow, StatusKind, UpdateState};
 
 /// Output filename suffix used by the safe one-click default.
 const SAFE_SYNC_SUFFIX: &str = ".synced";
@@ -88,6 +88,14 @@ struct VerifyState {
     offset_ms: i64,
 }
 
+/// Staged update installer verified by SHA-256 and ready for explicit hand-off.
+#[derive(Clone)]
+struct StagedUpdate {
+    tag: String,
+    installer_path: PathBuf,
+    interactive: bool,
+}
+
 /// UI-thread state shared by the Slint callbacks. Mutex-wrapped fields are
 /// locked only for short reads/writes and may be cloned into worker closures.
 struct UiState {
@@ -96,6 +104,7 @@ struct UiState {
     undo: Arc<Mutex<Option<UndoSnapshot>>>,
     verify: Arc<Mutex<VerifyState>>,
     embedded: Arc<Mutex<Vec<EmbeddedSubtitleStream>>>,
+    staged_update: Arc<Mutex<Option<StagedUpdate>>>,
 }
 
 fn lock_state<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1199,27 +1208,29 @@ fn apply_qa_preview(win: &MainWindow) {
         ])));
     }
     if std::env::var("SUBSYNC_QA_UPDATE_NOTES").is_ok_and(|value| value == "1") {
+        let notes = updates::format_release_notes_sections(
+            "## What's new\n- Safer updates with clear progress and retry options\n- Sharper vector brand icon across all display scales\n### Fixes\n- Fixed the app closing without installing updates\n- ci: pin workflow action SHA",
+        );
+        win.set_update_state(UpdateState::Available);
+        win.set_update_available_version("v0.2.0".into());
         win.set_update_status(
-            "Update available: v0.2.0. Choose Install update to verify and install it.".into(),
+            "SubSync v0.2.0 is available. Click Download update to prepare it safely.".into(),
         );
-        win.set_update_notes(
-            updates::format_update_notes(
-                "Highlights\n- Pre-flight scan and Review & fix with undo\n- Post-sync verify preview with ±0.5s nudge\n- Frame-rate drift repair presets\n- Embedded text subtitle extraction\n- Honest image-subtitle detection",
-            )
-            .into(),
-        );
+        win.set_update_notes(notes.summary.into());
+        win.set_update_technical_notes(notes.technical.into());
     }
     if std::env::var("SUBSYNC_QA_UPDATE_DOWNLOAD").is_ok_and(|value| value == "1") {
+        let notes = updates::format_release_notes_sections(
+            "## What's new\n- In-app download progress and checksum verification\n- Built-in audio decoding without FFmpeg",
+        );
         win.set_show_about(true);
+        win.set_update_state(UpdateState::Downloading);
+        win.set_update_available_version("v0.2.0".into());
         win.set_update_busy(true);
         win.set_update_progress(0.42);
         win.set_update_status("Downloading SubSync v0.2.0: 4.4 / 10.5 MB (42%)".into());
-        win.set_update_notes(
-            updates::format_update_notes(
-                "Highlights\n- In-app download progress and checksum verification\n- Built-in audio decoding without FFmpeg",
-            )
-            .into(),
-        );
+        win.set_update_notes(notes.summary.into());
+        win.set_update_technical_notes(notes.technical.into());
     }
     if std::env::var("SUBSYNC_QA_BATCH_OPTIONS").is_ok_and(|value| value == "1") {
         win.set_batch_repair(true);
@@ -1316,13 +1327,23 @@ fn apply_qa_preview(win: &MainWindow) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    if std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--version" || arg == "-V")
-    {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("{VERSION}");
         return Ok(());
     }
+    // Check if the updater relaunched us after a failed silent update so the
+    // user sees an actionable error instead of a vanished window.
+    let update_error_banner = args
+        .windows(2)
+        .find(|w| w[0] == "--update-error")
+        .and_then(|w| {
+            let path = PathBuf::from(&w[1]);
+            let text = std::fs::read_to_string(&path).ok()?;
+            let _ = std::fs::remove_file(&path);
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
     let config_path = AppConfig::config_path().ok();
     let config_exists = config_path.as_deref().is_some_and(Path::exists);
     let mut initial_config = config_path
@@ -1348,7 +1369,14 @@ fn main() -> Result<(), slint::PlatformError> {
         undo: Arc::new(Mutex::new(None)),
         verify: Arc::new(Mutex::new(VerifyState::default())),
         embedded: Arc::new(Mutex::new(Vec::new())),
+        staged_update: Arc::new(Mutex::new(None)),
     });
+    if let Some(err_text) = update_error_banner {
+        ui.set_show_about(true);
+        ui.set_update_state(UpdateState::Error);
+        ui.set_update_status(format!("The previous update did not finish: {err_text}").into());
+        push_log(&ui, &format!("Update error: {err_text}"));
+    }
     refresh_preview(&ui, &state);
     refresh_recents(&ui, &state);
     register_file_drop(&ui, &state);
@@ -1694,50 +1722,170 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let weak = ui.as_weak();
+        let state = Arc::clone(&state);
         ui.on_check_updates(move || {
-            let Some(win) = weak.upgrade() else { return };
-            win.set_update_status("Checking for updates...".into());
-            let weak = weak.clone();
-            let current = VERSION.to_string();
-            thread::spawn(move || {
-                let (message, notes) = match updates::fetch_latest_release() {
-                    Ok(release) if updates::is_newer(&release.tag, &current) => (
-                        format!(
-                            "Update available: {}. Choose Install update to verify and install it.",
-                            release.tag
-                        ),
-                        updates::release_notes(&release),
-                    ),
-                    Ok(_) => (format!("You are up to date ({current})."), String::new()),
-                    Err(err) => (format!("Could not check for updates: {err}"), String::new()),
-                };
-                on_ui(&weak, move |win| {
-                    win.set_update_status(message.into());
-                    win.set_update_notes(notes.into());
-                });
-            });
-        });
-    }
-    {
-        let weak = ui.as_weak();
-        ui.on_install_update(move || {
             let Some(win) = weak.upgrade() else { return };
             if win.get_update_busy() {
                 return;
             }
             win.set_update_busy(true);
+            win.set_update_state(UpdateState::Checking);
             win.set_update_progress(0.0);
-            win.set_update_status("Checking for updates...".into());
+            win.set_update_status("Checking GitHub for the latest stable release...".into());
+            *lock_state(&state.staged_update) = None;
             let weak = weak.clone();
+            let current = VERSION.to_string();
+            thread::spawn(move || {
+                match updates::fetch_latest_release() {
+                    Ok(release) if updates::is_newer(&release.tag, &current) => {
+                        let tag = release.tag.clone();
+                        let notes = updates::release_notes(&release);
+                        let interactive = updates::current_install_kind() != updates::InstallKind::Installed
+                            || !updates::is_current_install_writable();
+                        on_ui(&weak, move |win| {
+                            win.set_update_busy(false);
+                            win.set_update_state(UpdateState::Available);
+                            win.set_update_available_version(tag.clone().into());
+                            win.set_update_interactive(interactive);
+                            let hint = if interactive {
+                                format!(
+                                    "SubSync {tag} is available. Download and verify it here, then launch the setup wizard."
+                                )
+                            } else {
+                                format!(
+                                    "SubSync {tag} is available. Click Download update to prepare it safely."
+                                )
+                            };
+                            win.set_update_status(hint.into());
+                            win.set_update_notes(notes.summary.into());
+                            win.set_update_technical_notes(notes.technical.into());
+                            win.set_show_technical_notes(false);
+                        });
+                    }
+                    Ok(_) => {
+                        on_ui(&weak, move |win| {
+                            win.set_update_busy(false);
+                            win.set_update_state(UpdateState::UpToDate);
+                            win.set_update_available_version("".into());
+                            win.set_update_status(
+                                format!("You're on the latest version ({current}).").into(),
+                            );
+                            win.set_update_notes("".into());
+                            win.set_update_technical_notes("".into());
+                        });
+                    }
+                    Err(err) => {
+                        let text = format!(
+                            "Could not check for updates: {err}. You can retry or download manually from Releases."
+                        );
+                        updates::append_updater_log(&format!("Check failed: {err}"));
+                        on_ui(&weak, move |win| {
+                            win.set_update_busy(false);
+                            win.set_update_state(UpdateState::Error);
+                            win.set_update_status(text.clone().into());
+                            push_log(win, &text);
+                        });
+                    }
+                }
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_install_update(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_update_busy() {
+                return;
+            }
+
+            // Phase 2: If a verified installer is already staged, explicitly hand off now.
+            if let Some(staged) = lock_state(&state.staged_update).clone() {
+                win.set_update_busy(true);
+                win.set_update_state(UpdateState::Installing);
+                win.set_update_progress(1.0);
+                win.set_update_status(
+                    if staged.interactive {
+                        format!("Opening the verified SubSync {} setup wizard...", staged.tag)
+                    } else {
+                        format!(
+                            "Starting SubSync {} installer. SubSync will reopen automatically...",
+                            staged.tag
+                        )
+                    }
+                    .into(),
+                );
+                let weak = weak.clone();
+                let state_cleanup = Arc::clone(&state);
+                let current = VERSION.to_string();
+                thread::spawn(move || {
+                    match updates::launch_updater(
+                        &current,
+                        Some(&staged.installer_path),
+                        staged.interactive,
+                    ) {
+                        Ok(()) => {
+                            if staged.interactive {
+                                *lock_state(&state_cleanup.staged_update) = None;
+                                on_ui(&weak, move |win| {
+                                    win.set_update_busy(false);
+                                    win.set_update_state(UpdateState::Idle);
+                                    win.set_update_status(
+                                        format!(
+                                            "Setup wizard launched for SubSync {}. Close SubSync if Setup asks.",
+                                            staged.tag
+                                        )
+                                        .into(),
+                                    );
+                                });
+                            } else {
+                                // Graceful shutdown — never abruptly force-exit before saving state.
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    state_cleanup.save_if_enabled();
+                                    let _ = slint::quit_event_loop();
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            updates::cleanup_staged_installer(&staged.installer_path);
+                            *lock_state(&state_cleanup.staged_update) = None;
+                            let text = format!(
+                                "Could not start the installer: {err}. Try again or use Manual download."
+                            );
+                            updates::append_updater_log(&format!("Handoff failed: {err}"));
+                            on_ui(&weak, move |win| {
+                                win.set_update_busy(false);
+                                win.set_update_progress(0.0);
+                                win.set_update_state(UpdateState::Error);
+                                win.set_update_status(text.clone().into());
+                                push_log(win, &text);
+                            });
+                        }
+                    }
+                });
+                return;
+            }
+
+            // Phase 1: Check -> Download (progress %) -> Verify -> Ready to install.
+            win.set_update_busy(true);
+            win.set_update_state(UpdateState::Checking);
+            win.set_update_progress(0.0);
+            win.set_update_status("Checking for the latest stable release...".into());
+            let weak = weak.clone();
+            let state = Arc::clone(&state);
             let current = VERSION.to_string();
             thread::spawn(move || {
                 let release = match updates::fetch_latest_release() {
                     Ok(release) => release,
                     Err(err) => {
+                        let text = format!(
+                            "Could not check for updates: {err}. Retry or use Manual download."
+                        );
+                        updates::append_updater_log(&format!("Install check failed: {err}"));
                         on_ui(&weak, move |win| {
                             win.set_update_busy(false);
                             win.set_update_progress(0.0);
-                            let text = format!("Could not check for updates: {err}");
+                            win.set_update_state(UpdateState::Error);
                             win.set_update_status(text.clone().into());
                             push_log(win, &text);
                         });
@@ -1748,15 +1896,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     on_ui(&weak, move |win| {
                         win.set_update_busy(false);
                         win.set_update_progress(0.0);
-                        win.set_update_status(format!("You are up to date ({current}).").into());
+                        win.set_update_state(UpdateState::UpToDate);
+                        win.set_update_status(
+                            format!("You're on the latest version ({current}).").into(),
+                        );
                     });
                     return;
                 }
                 let tag = release.tag.clone();
+                let notes = updates::release_notes(&release);
                 let advertised_total = updates::installer_size(&release);
                 on_ui(&weak, {
                     let tag = tag.clone();
+                    let summary = notes.summary.clone();
+                    let technical = notes.technical.clone();
                     move |win| {
+                        win.set_update_state(UpdateState::Downloading);
+                        win.set_update_available_version(tag.clone().into());
+                        win.set_update_notes(summary.into());
+                        win.set_update_technical_notes(technical.into());
                         win.set_update_status(format!("Downloading SubSync {tag}...").into());
                     }
                 });
@@ -1790,10 +1948,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 }) {
                     Ok(path) => path,
                     Err(err) => {
+                        let text = format!(
+                            "Download failed: {err}. No files were changed. Retry or use Manual download."
+                        );
+                        updates::append_updater_log(&format!("Download failed: {err}"));
                         on_ui(&weak, move |win| {
                             win.set_update_busy(false);
                             win.set_update_progress(0.0);
-                            let text = format!("Update failed: {err}");
+                            win.set_update_state(UpdateState::Error);
                             win.set_update_status(text.clone().into());
                             push_log(win, &text);
                         });
@@ -1803,37 +1965,58 @@ fn main() -> Result<(), slint::PlatformError> {
                 on_ui(&weak, {
                     let tag = tag.clone();
                     move |win| {
+                        win.set_update_state(UpdateState::Verifying);
                         win.set_update_progress(1.0);
-                        win.set_update_status(format!(
-                            "Checksum verified. Starting the SubSync {tag} installer..."
-                        ).into());
+                        win.set_update_status(format!("Verifying SubSync {tag} download...").into());
                     }
                 });
-                match updates::launch_updater(&current, Some(&installer)) {
-                    Ok(()) => {
-                        on_ui(&weak, |win| {
-                            set_status(
-                                win,
-                                StatusKind::Info,
-                                "Installing the verified update. SubSync will restart automatically...",
-                            );
-                            push_log(
-                                win,
-                                "The verified installer will now run; SubSync will reopen after installation.",
-                            );
-                        });
-                        std::process::exit(0);
-                    }
-                    Err(err) => {
-                        on_ui(&weak, move |win| {
-                            win.set_update_busy(false);
-                            win.set_update_progress(0.0);
-                            let text = format!("Could not start update: {err}");
-                            win.set_update_status(text.clone().into());
-                            push_log(win, &text);
-                        });
-                    }
+                if let Err(err) = updates::verify_staged_update(&release, &installer) {
+                    updates::cleanup_staged_installer(&installer);
+                    let text = format!(
+                        "Verification failed: {err}. The download was discarded for your safety."
+                    );
+                    updates::append_updater_log(&format!("Verify failed: {err}"));
+                    on_ui(&weak, move |win| {
+                        win.set_update_busy(false);
+                        win.set_update_progress(0.0);
+                        win.set_update_state(UpdateState::Error);
+                        win.set_update_status(text.clone().into());
+                        push_log(win, &text);
+                    });
+                    return;
                 }
+                let kind = updates::current_install_kind();
+                let writable = updates::is_current_install_writable();
+                let interactive = kind != updates::InstallKind::Installed || !writable;
+                let ready_message = match kind {
+                    updates::InstallKind::DevBuild => format!(
+                        "SubSync {tag} is verified. You're running a developer build, so click Open setup wizard to install cleanly without overwriting this folder."
+                    ),
+                    updates::InstallKind::Portable => format!(
+                        "SubSync {tag} is verified. This looks like a portable copy — click Open setup wizard, or extract the portable ZIP from Manual download."
+                    ),
+                    updates::InstallKind::Installed if !writable => format!(
+                        "SubSync {tag} is verified. This install folder needs administrator access — click Open setup wizard to complete the update."
+                    ),
+                    updates::InstallKind::Manual => format!(
+                        "SubSync {tag} is verified. Click Open setup wizard to finish updating."
+                    ),
+                    updates::InstallKind::Installed => format!(
+                        "SubSync {tag} is downloaded and verified. Click Restart to finish updating."
+                    ),
+                };
+                *lock_state(&state.staged_update) = Some(StagedUpdate {
+                    tag: tag.clone(),
+                    installer_path: installer,
+                    interactive,
+                });
+                on_ui(&weak, move |win| {
+                    win.set_update_busy(false);
+                    win.set_update_progress(1.0);
+                    win.set_update_interactive(interactive);
+                    win.set_update_state(UpdateState::ReadyToInstall);
+                    win.set_update_status(ready_message.into());
+                });
             });
         });
     }
@@ -3182,22 +3365,27 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Ok(release) = updates::fetch_latest_release()
                 && updates::is_newer(&release.tag, &current)
             {
-                let status_line = format!(
-                    "Update available: {}. Open About to download and install it.",
-                    release.tag
-                );
+                let tag = release.tag.clone();
+                let status_line =
+                    format!("Update available: {tag}. Open About to download and install it.");
                 let notes = updates::release_notes(&release);
+                let interactive = updates::current_install_kind()
+                    != updates::InstallKind::Installed
+                    || !updates::is_current_install_writable();
                 on_ui(&weak, move |win| {
                     let update_line = format!(
-                        "Update available: {}. The installer is checksum-verified before it runs.",
-                        release.tag
+                        "SubSync {tag} is available. Click Download update to prepare it safely."
                     );
+                    win.set_update_state(UpdateState::Available);
+                    win.set_update_available_version(tag.clone().into());
+                    win.set_update_interactive(interactive);
                     win.set_update_status(update_line.into());
-                    win.set_update_notes(notes.into());
+                    win.set_update_notes(notes.summary.into());
+                    win.set_update_technical_notes(notes.technical.into());
                     if !win.get_is_running() {
                         win.set_status_kind(StatusKind::Info);
                         win.set_status_text(status_line.into());
-                        push_log(win, &format!("Update available: {}", release.tag));
+                        push_log(win, &format!("Update available: {tag}"));
                     }
                 });
             }

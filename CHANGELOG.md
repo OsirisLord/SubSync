@@ -3,6 +3,27 @@
 All notable changes to SubSync are listed here. Versions follow
 `MAJOR.MINOR.PATCH` and releases are published from matching `v`-prefixed tags.
 
+## 0.1.4 - 2026-12-28
+
+### What's new
+
+- **Safer, clearer in-app updates:** SubSync now walks through every update step visibly (checking, downloading with live progress, verifying, and **Restart to finish updating**), with retry and manual download options if anything gets in the way.
+- **Plain-language release notes:** The **About** page now groups updates under **What's new**, **Fixes**, and **Improvements** so everyday users can see what changed at a glance, with a collapsed **Technical details** toggle for power users.
+- **Windows 11 Fluent polish:** Updated typography, surfaces, focus rings, caption buttons, a proper chevron toggle for **Advanced options**, and unmistakable **Video** and **Subtitle** status cards.
+- **Crisper app icon everywhere:** Replaced the raster title bar, sidebar, and About logo with the flat high-contrast vector mark and rebuilt the multi-size Windows `.ico` (16 px through 256 px) so icons stay sharp from 100% to 200% DPI scaling.
+
+### Fixes
+
+- **Fixed in-app updates closing without installing:** Removed the abrupt force-exit after starting the updater and fixed the Windows `\\?\` path bug that caused the silent installer to abort immediately. Failed silent updates now reopen SubSync with a clear error message and log path.
+- **Safer handling for portable, read-only, and developer copies:** Instead of silently attempting an in-place overwrite, SubSync opens the verified setup wizard so your files stay safe.
+- **Prevented stale icons on rebuilds:** Added explicit build-script tracking for icons and brand assets so updated artwork is always embedded in the executable.
+
+### Improvements
+
+- **Cleaner project layout:** Moved internal developer docs into `docs/`, removed unused icons and stale migration notes, and added a story-driven `README.md` with clear Windows download links.
+- **Stronger automated subtitle-sync checks:** Added deterministic end-to-end sync tests using synthetic audio and video paired with intentionally shifted `.srt` files.
+- **Release pipeline checks:** CI now verifies icon and UI asset paths, checks updater manifest compatibility, and attaches plain-language release notes straight from `CHANGELOG.md`.
+
 ## 0.1.3 - 2026-12-26
 
 ### New

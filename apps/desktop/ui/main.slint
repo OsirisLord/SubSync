@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 SubSync Contributors
-// Provenance: original - Slint desktop shell styled with a restrained,
-// Apple-inspired minimalist design system (see docs/desktop/ui-design-principles.md).
-// Subtle Bauhaus geometric influence appears in the logo mark and icon grid;
-// no gradients, no decorative shadows, one accent color per view.
+// Provenance: original - Slint desktop shell aligned with Windows 11 Fluent Design
+// principles: Mica-inspired neutral surfaces, Segoe UI Variable typography, one
+// Fluent accent per view, clear keyboard focus rings, and crisp vector icons.
 
 import { Button, ComboBox, LineEdit, Palette, ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
@@ -20,6 +19,18 @@ export enum FlowState {
     files_ready,
     syncing,
     done,
+    error,
+}
+
+export enum UpdateState {
+    idle,
+    checking,
+    up_to_date,
+    available,
+    downloading,
+    verifying,
+    ready_to_install,
+    installing,
     error,
 }
 
@@ -42,41 +53,45 @@ export struct EmbeddedRow {
     extractable: bool,
 }
 
-// Single source of truth for color, radius, typography, and motion tokens.
-// Components read Theme.* so light/dark switching is instant and consistent.
+// Single source of truth for Windows 11 Fluent Design color, radius,
+// typography, and motion tokens. Components read Theme.* so light/dark
+// switching is instant and meets WCAG AA (>= 4.5:1 text contrast).
 export global Theme {
     in-out property <bool> dark: true;
     in-out property <bool> reveal: true;
 
-    // Light: #FFFFFF / #F5F5F7 / #1D1D1F / #6E6E73 / rgba(0,0,0,.08) / #007AFF
-    // Dark:  #1C1C1E / #2C2C2E / #F5F5F7 / #A1A1A6 / rgba(255,255,255,.10) / #0A84FF
-    out property <brush> bg: dark ? #1C1C1E : #FFFFFF;
-    out property <brush> sidebar: dark ? #1C1C1E : #F5F5F7;
-    out property <brush> surface: dark ? #2C2C2E : #F5F5F7;
-    out property <brush> surface-2: dark ? #3A3A3C : #ECECEF;
-    out property <brush> surface-3: dark ? #48484A : #E2E2E6;
-    out property <brush> border: dark ? #FFFFFF1A : #00000014;
-    out property <brush> border-strong: dark ? #FFFFFF33 : #00000029;
-    out property <brush> text: dark ? #F5F5F7 : #1D1D1F;
-    out property <brush> muted: dark ? #A1A1A6 : #6E6E73;
+    // Windows 11 Fluent neutrals + system blue accent:
+    // Light: #F3F3F3 shell / #FFFFFF cards / #1B1B1B text / #0067C0 accent
+    // Dark:  #202020 shell / #2B2B2B cards / #FFFFFF text / #60CDFF accent
+    out property <brush> bg: dark ? #202020 : #F3F3F3;
+    out property <brush> sidebar: dark ? #1A1A1A : #EAEAEA;
+    out property <brush> surface: dark ? #2B2B2B : #FFFFFF;
+    out property <brush> surface-2: dark ? #333333 : #F5F5F5;
+    out property <brush> surface-3: dark ? #3D3D3D : #E8E8E8;
+    out property <brush> border: dark ? #FFFFFF14 : #00000012;
+    out property <brush> border-strong: dark ? #FFFFFF29 : #00000024;
+    out property <brush> text: dark ? #FFFFFF : #1B1B1B;
+    out property <brush> muted: dark ? #C5C5C5 : #5C5C5C;
     // Kept equal to muted so every secondary label meets WCAG AA (>= 4.5:1).
-    out property <brush> faint: dark ? #A1A1A6 : #6E6E73;
-    out property <brush> accent: dark ? #0A84FF : #007AFF;
-    out property <brush> accent-soft: dark ? #0A84FF29 : #007AFF1F;
-    // Primary button surfaces keep the accent hue while holding >= 4.5:1 for
-    // their label colour (white on #0066CC; black on #0A84FF).
-    out property <brush> primary: dark ? #0A84FF : #0066CC;
-    out property <brush> primary-hover: dark ? #3D9BFF : #005BB8;
-    out property <brush> primary-pressed: dark ? #0074E0 : #0051A3;
+    out property <brush> faint: dark ? #B0B0B0 : #616161;
+    out property <brush> accent: dark ? #60CDFF : #0067C0;
+    out property <brush> accent-soft: dark ? #60CDFF24 : #0067C01A;
+    // Primary button surfaces hold >= 4.5:1 for their label colour
+    // (white on #0067C0; black on #60CDFF).
+    out property <brush> primary: dark ? #60CDFF : #0067C0;
+    out property <brush> primary-hover: dark ? #78D5FF : #005FB8;
+    out property <brush> primary-pressed: dark ? #47B9EE : #0054A6;
     out property <brush> on-primary: dark ? #000000 : #FFFFFF;
-    out property <brush> success: dark ? #6FCF8E : #1F7A3D;
-    out property <brush> warning: dark ? #E8C25A : #8A6D1A;
-    out property <brush> danger: dark ? #F27B7B : #B3261E;
+    out property <brush> success: dark ? #6CCB5F : #0F7B0F;
+    out property <brush> success-soft: dark ? #6CCB5F1F : #0F7B0F14;
+    out property <brush> warning: dark ? #FCE100 : #9D5D00;
+    out property <brush> danger: dark ? #FF99A4 : #C42B1C;
+    out property <brush> danger-soft: dark ? #FF99A41F : #C42B1C14;
     out property <brush> backdrop: dark ? #00000099 : #00000059;
 
-    out property <length> radius-sm: 6px;
-    out property <length> radius-md: 8px;
-    out property <length> radius-lg: 12px;
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 6px;
+    out property <length> radius-lg: 8px;
     out property <duration> motion-fast: 120ms;
     out property <duration> motion-base: 160ms;
     out property <duration> motion-slow: 180ms;
@@ -285,47 +300,6 @@ component PathPicker inherits Rectangle {
     }
 }
 
-component FileChip inherits Rectangle {
-    in property <string> prefix;
-    in property <string> name;
-    in property <string> suffix;
-    in property <bool> enabled: true;
-    callback change();
-
-    height: 44px;
-    border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.surface;
-
-    HorizontalBox {
-        padding-left: 12px;
-        padding-right: 8px;
-        spacing: 8px;
-        Image {
-            source: @image-url("assets/icons/subtitle.svg");
-            width: 16px;
-            height: 16px;
-            colorize: Theme.muted;
-            vertical-alignment: center;
-        }
-        Text {
-            text: root.prefix + root.name + root.suffix;
-            font-size: 0.875rem;
-            color: Theme.text;
-            overflow: elide;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        AppButton {
-            label: "Change";
-            compact: true;
-            enabled: root.enabled;
-            clicked => { root.change(); }
-        }
-    }
-}
-
 component Card inherits Rectangle {
     vertical-stretch: 0;
     background: Theme.surface;
@@ -452,34 +426,235 @@ component AppCheckBox inherits Rectangle {
     }
 }
 
-// ---- Custom window chrome (matches the active theme; no native frame) ----
+// Fluent-style disclosure toggle with a crisp vector chevron.
+component DisclosureButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> expanded: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    preferred-width: row.preferred-width;
+    border-radius: Theme.radius-md;
+    border-width: key-disc.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    background: touch.pressed
+        ? Theme.surface-3
+        : touch.has-hover && root.enabled ? Theme.surface-2 : transparent;
+    opacity: root.enabled ? 1.0 : 0.55;
+    animate background { duration: Theme.motion-fast; }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+
+    row := HorizontalBox {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: LayoutAlignment.start;
+        VerticalBox {
+            width: 14px;
+            padding: 0px;
+            alignment: LayoutAlignment.center;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 12;
+                viewbox-height: 12;
+                commands: root.expanded ? "M 2 4 L 6 8 L 10 4" : "M 4 2 L 8 6 L 4 10";
+                stroke: Theme.muted;
+                stroke-width: 1.6px;
+                fill: transparent;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 0.875rem;
+            font-weight: 500;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+
+    key-disc := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
+                root.clicked();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Clear Windows 11 file slot card for Video / Subtitle status feedback.
+component FileSlotCard inherits Rectangle {
+    in property <string> slot-label;
+    in property <string> badge-text;
+    in property <bool> filled: false;
+    in property <bool> accent-badge: false;
+    in property <bool> warning-badge: false;
+    in property <string> file-name;
+    in property <string> placeholder;
+    in property <image> icon;
+    in property <string> button-label: "Browse";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 62px;
+    border-radius: Theme.radius-lg;
+    border-width: key-slot.has-focus ? 2px : 1px;
+    border-color: key-slot.has-focus
+        ? Theme.accent
+        : root.warning-badge ? Theme.warning
+        : root.filled ? Theme.border-strong
+        : Theme.border;
+    background: touch-slot.has-hover && root.enabled ? Theme.surface-2 : Theme.surface;
+    animate background { duration: Theme.motion-fast; }
+
+    key-slot := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
+                root.clicked();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+    touch-slot := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalBox {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 12px;
+        Rectangle {
+            width: 34px;
+            height: 34px;
+            border-radius: Theme.radius-md;
+            background: root.warning-badge
+                ? Theme.danger-soft
+                : root.filled ? Theme.accent-soft : Theme.surface-2;
+            HorizontalBox {
+                alignment: LayoutAlignment.center;
+                padding: 0px;
+                Image {
+                    source: root.icon;
+                    width: 18px;
+                    height: 18px;
+                    colorize: root.warning-badge
+                        ? Theme.warning
+                        : root.filled ? Theme.accent : Theme.muted;
+                }
+            }
+        }
+        VerticalBox {
+            horizontal-stretch: 1;
+            alignment: LayoutAlignment.center;
+            spacing: 2px;
+            padding: 0px;
+            HorizontalBox {
+                spacing: 8px;
+                padding: 0px;
+                alignment: LayoutAlignment.start;
+                Text {
+                    text: root.slot-label;
+                    font-size: 0.75rem;
+                    font-weight: 600;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                if root.badge-text != "" : Rectangle {
+                    height: 18px;
+                    border-radius: Theme.radius-sm;
+                    background: root.warning-badge
+                        ? Theme.danger-soft
+                        : root.accent-badge ? Theme.success-soft : Theme.surface-2;
+                    HorizontalBox {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 0px;
+                        padding-bottom: 0px;
+                        Text {
+                            text: root.badge-text;
+                            font-size: 0.6875rem;
+                            font-weight: 600;
+                            color: root.warning-badge
+                                ? Theme.danger
+                                : root.accent-badge ? Theme.success : Theme.muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            Text {
+                text: root.filled ? root.file-name : root.placeholder;
+                font-size: 0.875rem;
+                font-weight: root.filled ? 600 : 400;
+                color: root.filled ? Theme.text : Theme.faint;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+        AppButton {
+            label: root.button-label;
+            compact: true;
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// ---- Custom window chrome (Windows 11 Fluent caption buttons) ----
 
 component TitleBarButton inherits Rectangle {
     in property <string> label;
-    in property <string> glyph;
+    in property <string> kind: "minimize";
     in property <bool> is-close: false;
     callback clicked();
 
-    width: 48px;
+    width: 46px;
     height: 40px;
     background: touch.pressed
-        ? (root.is-close ? Theme.danger : Theme.surface-3)
-        : touch.has-hover ? Theme.surface-2 : transparent;
+        ? (root.is-close ? #C42B1C : Theme.surface-3)
+        : touch.has-hover ? (root.is-close ? #C42B1C : Theme.surface-2) : transparent;
     animate background { duration: Theme.motion-fast; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
     accessible-role: button;
     accessible-label: root.label;
 
-    Text {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        text: root.glyph;
-        font-size: 0.875rem;
-        color: touch.has-hover && root.is-close ? #FFFFFF : Theme.text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    Path {
+        x: (parent.width - 10px) / 2;
+        y: (parent.height - 10px) / 2;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.kind == "minimize"
+            ? "M 0 5 L 10 5"
+            : root.kind == "maximize"
+                ? "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"
+                : "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5";
+        stroke: (touch.has-hover || touch.pressed) && root.is-close ? #FFFFFF : Theme.text;
+        stroke-width: 1.1px;
+        fill: transparent;
     }
 
     key-close := FocusScope {
@@ -503,7 +678,7 @@ component TitleBarButton inherits Rectangle {
         y: 2px;
         width: parent.width - 4px;
         height: parent.height - 4px;
-        border-radius: 6px;
+        border-radius: Theme.radius-sm;
         border-width: 2px;
         border-color: Theme.accent;
         background: transparent;
@@ -521,7 +696,7 @@ component TitleBar inherits Rectangle {
     WindowMoveArea {
         x: 0;
         y: 0;
-        width: parent.width - 144px;
+        width: parent.width - 138px;
         height: parent.height;
     }
 
@@ -536,19 +711,19 @@ component TitleBar inherits Rectangle {
     HorizontalBox {
         x: 0;
         y: 0;
-        width: parent.width - 144px;
+        width: parent.width - 138px;
         height: parent.height;
-        padding-left: 12px;
-        spacing: 8px;
+        padding-left: 14px;
+        spacing: 10px;
         Image {
-            source: @image-url("assets/logo/subsync-mark-256.png");
-            width: 20px;
-            height: 20px;
+            source: @image-url("assets/logo/subsync-mark.svg");
+            width: 18px;
+            height: 18px;
             vertical-alignment: center;
         }
         Text {
             text: "SubSync";
-            font-size: 0.875rem;
+            font-size: 0.8125rem;
             font-weight: 600;
             color: Theme.text;
             vertical-alignment: center;
@@ -556,25 +731,25 @@ component TitleBar inherits Rectangle {
     }
 
     HorizontalBox {
-        x: parent.width - 144px;
+        x: parent.width - 138px;
         y: 0;
-        width: 144px;
+        width: 138px;
         height: parent.height;
         spacing: 0;
         padding: 0;
         TitleBarButton {
             label: "Minimize";
-            glyph: "−";
+            kind: "minimize";
             clicked => { root.minimize-window(); }
         }
         TitleBarButton {
             label: "Maximize or restore";
-            glyph: "□";
+            kind: "maximize";
             clicked => { root.toggle-maximize-window(); }
         }
         TitleBarButton {
             label: "Close";
-            glyph: "×";
+            kind: "close";
             is-close: true;
             clicked => { root.close-window(); }
         }
@@ -598,7 +773,7 @@ export component MainWindow inherits Window {
 
     forward-focus: keys;
 
-    in property <string> version-text: "0.1.3";
+    in property <string> version-text: "0.1.4";
     in property <string> repo-url: "https://github.com/OsirisLord/SubSync";
 
     // Navigation / overlays
@@ -608,8 +783,13 @@ export component MainWindow inherits Window {
     in-out property <bool> show-sync-advanced: false;
     in-out property <bool> show-about: false;
     in-out property <bool> show-log: false;
+    in-out property <UpdateState> update-state: UpdateState.idle;
+    in-out property <string> update-available-version: "";
     in-out property <string> update-status: "";
     in-out property <string> update-notes: "";
+    in-out property <string> update-technical-notes: "";
+    in-out property <bool> show-technical-notes: false;
+    in-out property <bool> update-interactive: false;
     in-out property <float> update-progress: 0.0;
     in-out property <bool> update-busy: false;
     in-out property <bool> pin-on-top: false;
@@ -886,21 +1066,11 @@ export component MainWindow inherits Window {
 
                     HorizontalBox {
                         spacing: 12px;
-                        Rectangle {
+                        Image {
+                            source: @image-url("assets/logo/subsync-mark.svg");
                             width: 32px;
                             height: 32px;
-                            border-radius: 8px;
-                            background: Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            HorizontalBox {
-                                alignment: LayoutAlignment.center;
-                                Image {
-                                    source: @image-url("assets/logo/subsync-mark-256.png");
-                                    width: 26px;
-                                    height: 26px;
-                                }
-                            }
+                            vertical-alignment: center;
                         }
                         VerticalBox {
                             spacing: 1px;
@@ -1056,27 +1226,27 @@ export component MainWindow inherits Window {
                                             source: @image-url("assets/icons/film.svg");
                                             width: 22px;
                                             height: 22px;
-                                            colorize: Theme.muted;
+                                            colorize: Theme.accent;
                                         }
                                         VerticalBox {
                                             horizontal-stretch: 1;
                                             alignment: LayoutAlignment.center;
                                             spacing: 2px;
                                             Text {
-                                                text: root.reference-name;
+                                                text: "Drop another file here to replace";
                                                 font-size: 0.875rem;
-                                                font-weight: 600;
+                                                font-weight: 500;
                                                 color: Theme.text;
                                                 overflow: elide;
                                             }
                                             Text {
-                                                text: "Reference";
-                                                font-size: 0.8125rem;
+                                                text: "Supports MP4, MKV, AVI, MP3, SRT, ASS, VTT";
+                                                font-size: 0.75rem;
                                                 color: Theme.muted;
                                             }
                                         }
                                         AppButton {
-                                            label: "Change";
+                                            label: "Pick files";
                                             compact: true;
                                             enabled: !root.is-running;
                                             clicked => { root.pick-primary-file(); }
@@ -1149,12 +1319,37 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if root.subtitle-name != "" && root.flow-state != FlowState.done : FileChip {
-                                    prefix: root.subtitle-found-auto ? "Found: " : "Subtitle: ";
-                                    name: root.subtitle-name;
-                                    suffix: root.subtitle-found-auto ? " — not the right file?" : "";
-                                    enabled: !root.is-running;
-                                    change => { root.pick-subtitle(); }
+                                // Unambiguous Video + Subtitle file slots
+                                if root.reference-path != "" && root.flow-state != FlowState.done : VerticalBox {
+                                    spacing: 8px;
+                                    padding: 0px;
+                                    FileSlotCard {
+                                        slot-label: "Video / reference";
+                                        badge-text: "Ready";
+                                        filled: true;
+                                        accent-badge: true;
+                                        file-name: root.reference-name;
+                                        placeholder: "Choose a video, audio file, or reference subtitle";
+                                        icon: @image-url("assets/icons/film.svg");
+                                        button-label: "Change";
+                                        enabled: !root.is-running;
+                                        clicked => { root.pick-reference(); }
+                                    }
+                                    FileSlotCard {
+                                        slot-label: "Subtitle to fix";
+                                        badge-text: root.subtitle-name == ""
+                                            ? "Needed"
+                                            : root.subtitle-found-auto ? "Auto-matched" : "Ready";
+                                        filled: root.subtitle-name != "";
+                                        accent-badge: root.subtitle-name != "";
+                                        warning-badge: root.subtitle-name == "";
+                                        file-name: root.subtitle-name;
+                                        placeholder: "Drop a subtitle here or click Browse";
+                                        icon: @image-url("assets/icons/subtitle.svg");
+                                        button-label: root.subtitle-name == "" ? "Browse" : "Change";
+                                        enabled: !root.is-running;
+                                        clicked => { root.pick-subtitle(); }
+                                    }
                                 }
 
                                 if root.scan-visible && root.flow-state != FlowState.done : Card {
@@ -1207,12 +1402,17 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if root.reference-path != "" && root.subtitle-name == "" && root.flow-state != FlowState.done : Text {
-                                    text: "Drop the subtitle you want to fix here, or pick one in Advanced options.";
-                                    font-size: 0.8125rem;
-                                    color: Theme.muted;
-                                    wrap: word-wrap;
-                                    line-height-factor: 1.5;
+                                if root.reference-path == "" && root.subtitle-name != "" && root.flow-state != FlowState.done : FileSlotCard {
+                                    slot-label: "Subtitle to fix";
+                                    badge-text: "Ready — add video above";
+                                    filled: true;
+                                    accent-badge: true;
+                                    file-name: root.subtitle-name;
+                                    placeholder: "Choose a subtitle file";
+                                    icon: @image-url("assets/icons/subtitle.svg");
+                                    button-label: "Change";
+                                    enabled: !root.is-running;
+                                    clicked => { root.pick-subtitle(); }
                                 }
 
                                 if root.flow-state != FlowState.done : VerticalBox {
@@ -1508,10 +1708,9 @@ export component MainWindow inherits Window {
                                 // Advanced disclosure (collapsed by default)
                                 HorizontalBox {
                                     spacing: 8px;
-                                    AppButton {
-                                        label: root.show-sync-advanced ? "Hide advanced options" : "Advanced options";
-                                        compact: true;
-                                        ghost: true;
+                                    DisclosureButton {
+                                        label: "Advanced options";
+                                        expanded: root.show-sync-advanced;
                                         enabled: !root.is-running;
                                         clicked => { root.show-sync-advanced = !root.show-sync-advanced; }
                                     }
@@ -2389,21 +2588,11 @@ export component MainWindow inherits Window {
                         spacing: 10px;
                         HorizontalBox {
                             spacing: 12px;
-                            Rectangle {
-                                width: 56px;
-                                height: 56px;
-                                border-radius: 12px;
-                                background: Theme.surface-2;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                HorizontalBox {
-                                    alignment: LayoutAlignment.center;
-                                    Image {
-                                        source: @image-url("assets/logo/subsync-mark-256.png");
-                                        width: 46px;
-                                        height: 46px;
-                                    }
-                                }
+                            Image {
+                                source: @image-url("assets/logo/subsync-mark.svg");
+                                width: 48px;
+                                height: 48px;
+                                vertical-alignment: center;
                             }
                         VerticalBox {
                             spacing: 2px;
@@ -2458,75 +2647,134 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         text: root.repo-url;
-                        font-size: 0.875rem;
+                        font-size: 0.8125rem;
                         font-weight: 500;
-                        color: Theme.text;
+                        color: Theme.accent;
                         wrap: word-wrap;
                         line-height-factor: 1.5;
                     }
-                    Text {
-                        text: "Updates use the stable GitHub release, verify its SHA-256 checksum, then run the bundled installer. Installation is always started explicitly.";
-                        font-size: 0.8125rem;
-                        color: Theme.faint;
-                        wrap: word-wrap;
-                        line-height-factor: 1.5;
-                    }
-                    HorizontalBox {
-                        spacing: 8px;
-                        AppButton {
-                            label: "Check for updates";
-                            compact: true;
-                            enabled: !root.update-busy;
-                            clicked => { root.check-updates(); }
-                        }
-                        AppButton {
-                            label: root.update-busy ? "Updating..." : "Install update";
-                            compact: true;
-                            enabled: !root.update-busy;
-                            clicked => { root.install-update(); }
-                        }
-                        AppButton {
-                            label: "Releases page";
-                            compact: true;
-                            ghost: true;
-                            enabled: !root.update-busy;
-                            clicked => { root.open-releases(); }
-                        }
-                    }
-                    if root.update-progress > 0.0 || root.update-busy : ProgressBar {
-                        value: root.update-progress;
-                    }
-                    if root.update-status != "" : Text {
-                        text: root.update-status;
-                        font-size: 0.8125rem;
-                        color: Theme.muted;
-                        wrap: word-wrap;
-                        line-height-factor: 1.5;
-                    }
-                    if root.update-notes != "" : Rectangle {
-                        height: 112px;
+                    Rectangle {
                         border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: root.update-state == UpdateState.error
+                            ? Theme.danger
+                            : root.update-state == UpdateState.ready_to_install
+                                ? Theme.success
+                                : Theme.border;
                         background: Theme.surface-2;
                         VerticalBox {
-                            padding: 10px;
-                            spacing: 4px;
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalBox {
+                                spacing: 8px;
+                                padding: 0px;
+                                Text {
+                                    text: root.update-state == UpdateState.checking ? "Checking for updates"
+                                        : root.update-state == UpdateState.up_to_date ? "Up to date"
+                                        : root.update-state == UpdateState.available ? "Update available" + (root.update-available-version != "" ? " · " + root.update-available-version : "")
+                                        : root.update-state == UpdateState.downloading ? "Downloading update"
+                                        : root.update-state == UpdateState.verifying ? "Verifying update"
+                                        : root.update-state == UpdateState.ready_to_install ? (root.update-interactive ? "Ready to run setup wizard" : "Ready to finish updating")
+                                        : root.update-state == UpdateState.installing ? "Handing off to installer"
+                                        : root.update-state == UpdateState.error ? "Update could not finish"
+                                        : "Updates";
+                                    font-size: 0.875rem;
+                                    font-weight: 600;
+                                    color: root.update-state == UpdateState.error
+                                        ? Theme.danger
+                                        : root.update-state == UpdateState.ready_to_install || root.update-state == UpdateState.up_to_date
+                                            ? Theme.success
+                                            : Theme.text;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.update-status != "" : Text {
+                                text: root.update-status;
+                                font-size: 0.8125rem;
+                                color: root.update-state == UpdateState.error ? Theme.danger : Theme.muted;
+                                wrap: word-wrap;
+                                line-height-factor: 1.5;
+                            }
+                            if root.update-status == "" : Text {
+                                text: "SubSync checks GitHub for stable updates and verifies every download before installing. You always choose when to restart.";
+                                font-size: 0.8125rem;
+                                color: Theme.faint;
+                                wrap: word-wrap;
+                                line-height-factor: 1.5;
+                            }
+                            if root.update-state == UpdateState.downloading || root.update-state == UpdateState.verifying || root.update-state == UpdateState.installing : ProgressBar {
+                                value: root.update-state == UpdateState.verifying || root.update-state == UpdateState.installing
+                                    ? 1.0
+                                    : root.update-progress;
+                            }
+                            HorizontalBox {
+                                spacing: 8px;
+                                padding: 0px;
+                                AppButton {
+                                    label: root.update-state == UpdateState.error ? "Retry check" : "Check for updates";
+                                    compact: true;
+                                    enabled: !root.update-busy;
+                                    clicked => { root.check-updates(); }
+                                }
+                                if root.update-state != UpdateState.up_to_date : AppButton {
+                                    label: root.update-state == UpdateState.ready_to_install
+                                        ? (root.update-interactive ? "Open setup wizard" : "Restart to finish updating")
+                                        : root.update-state == UpdateState.downloading ? "Downloading..."
+                                        : root.update-state == UpdateState.verifying ? "Verifying..."
+                                        : root.update-state == UpdateState.installing ? "Starting installer..."
+                                        : root.update-state == UpdateState.error ? "Retry update"
+                                        : "Download update";
+                                    primary: root.update-state == UpdateState.ready_to_install || root.update-state == UpdateState.available;
+                                    compact: true;
+                                    enabled: !root.update-busy;
+                                    clicked => { root.install-update(); }
+                                }
+                                AppButton {
+                                    label: "Manual download";
+                                    compact: true;
+                                    ghost: true;
+                                    enabled: !root.update-busy;
+                                    clicked => { root.open-releases(); }
+                                }
+                            }
+                        }
+                    }
+                    if root.update-notes != "" : Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalBox {
+                            padding: 12px;
+                            spacing: 6px;
                             Text {
-                                text: "What's new";
+                                text: "Release notes";
                                 font-size: 0.8125rem;
                                 font-weight: 600;
                                 color: Theme.text;
                             }
-                            ScrollView {
-                                vertical-stretch: 1;
-                                VerticalBox {
-                                    width: 100%;
-                                    Text {
-                                        text: root.update-notes;
-                                        font-size: 0.8125rem;
-                                        color: Theme.muted;
-                                        wrap: word-wrap;
-                                        line-height-factor: 1.5;
-                                    }
+                            Text {
+                                text: root.update-notes;
+                                font-size: 0.8125rem;
+                                color: Theme.muted;
+                                wrap: word-wrap;
+                                line-height-factor: 1.5;
+                            }
+                            if root.update-technical-notes != "" : VerticalBox {
+                                spacing: 4px;
+                                padding: 0px;
+                                DisclosureButton {
+                                    label: "Technical details";
+                                    expanded: root.show-technical-notes;
+                                    clicked => { root.show-technical-notes = !root.show-technical-notes; }
+                                }
+                                if root.show-technical-notes : Text {
+                                    text: root.update-technical-notes;
+                                    font-size: 0.75rem;
+                                    color: Theme.faint;
+                                    wrap: word-wrap;
+                                    line-height-factor: 1.45;
                                 }
                             }
                         }

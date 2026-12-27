@@ -24,6 +24,124 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/OsirisLord/SubSync/relea
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/OsirisLord/SubSync/releases/download/";
 const INSTALLER_SUFFIX: &str = "-windows-x64-setup.exe";
 
+/// Strip Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`).
+///
+/// `Path::canonicalize()` on Windows returns verbatim paths such as
+/// `\\?\C:\Program Files\SubSync`, which Inno Setup rejects because `?` is
+/// illegal inside `/DIR=` values.
+#[must_use]
+pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(local) = raw.strip_prefix(r"\\?\") {
+        // Only strip verbatim prefixes for normal drive-letter paths (e.g. `C:\...`).
+        let bytes = local.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(local);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Remove a trailing backslash from Windows directory paths passed to Inno Setup
+/// `/DIR=`, except for drive roots such as `C:\`.
+#[must_use]
+pub fn format_inno_dir_arg(dir: &Path) -> String {
+    let clean = strip_windows_verbatim_prefix(dir);
+    let mut text = clean.to_string_lossy().into_owned();
+    if text.len() > 3 && (text.ends_with('\\') || text.ends_with('/')) {
+        text.pop();
+    }
+    format!("/DIR={text}")
+}
+
+/// Detect how the current application directory is installed so the updater can
+/// avoid overwriting a Cargo `target\` build or a read-only/portable folder
+/// silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    /// Standard Inno Setup installation containing an uninstaller (`unins*.exe`).
+    Installed,
+    /// Portable archive directory (contains `SubSync_data` or legacy `AutoSubSync_data`).
+    Portable,
+    /// Local developer build under a Cargo `target/` directory.
+    DevBuild,
+    /// Directory that cannot be written to by the current user or has no uninstaller.
+    Manual,
+}
+
+/// Classify the directory containing `app_exe`.
+#[must_use]
+pub fn detect_install_kind(app_exe: &Path) -> InstallKind {
+    let clean_exe = strip_windows_verbatim_prefix(app_exe);
+    let Some(dir) = clean_exe.parent() else {
+        return InstallKind::Manual;
+    };
+    let lower = dir.to_string_lossy().to_ascii_lowercase();
+    let is_cargo_target = lower.contains(r"\target\debug")
+        || lower.contains(r"\target\release")
+        || lower.contains("/target/debug")
+        || lower.contains("/target/release")
+        || (lower.contains(r"\target\") && lower.ends_with(r"\release"))
+        || (lower.contains(r"\target\") && lower.ends_with(r"\debug"))
+        || (lower.contains("/target/") && lower.ends_with("/release"))
+        || (lower.contains("/target/") && lower.ends_with("/debug"));
+    if is_cargo_target {
+        return InstallKind::DevBuild;
+    }
+    if dir.join("SubSync_data").is_dir() || dir.join("AutoSubSync_data").is_dir() {
+        return InstallKind::Portable;
+    }
+    let has_uninstaller = fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("unins")
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        })
+    });
+    if has_uninstaller {
+        InstallKind::Installed
+    } else {
+        InstallKind::Manual
+    }
+}
+
+/// Return the standard temp directory used for downloaded installers and logs.
+#[must_use]
+pub fn updates_temp_dir() -> PathBuf {
+    std::env::temp_dir().join("SubSync").join("updates")
+}
+
+/// Return the path to the persistent updater diagnostic log file.
+#[must_use]
+pub fn updater_log_path() -> PathBuf {
+    updates_temp_dir().join("updater.log")
+}
+
+/// Append a timestamped diagnostic line to `updater.log`. Best-effort and never panics.
+pub fn append_updater_log(message: &str) {
+    let path = updater_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(file, "[{secs}] {message}");
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum UpdateError {
     #[error("update checks are only supported on Windows")]
@@ -1028,5 +1146,60 @@ mod tests {
             verify_downloaded_installer(&release, &expected_name),
             Err(UpdateError::MissingInstaller)
         ));
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes_for_inno_setup() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Program Files\SubSync")),
+            PathBuf::from(r"C:\Program Files\SubSync")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\SubSync")),
+            PathBuf::from(r"\\server\share\SubSync")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"C:\Users\Alice\SubSync")),
+            PathBuf::from(r"C:\Users\Alice\SubSync")
+        );
+        assert_eq!(
+            format_inno_dir_arg(Path::new(r"\\?\C:\Program Files\SubSync\")),
+            r"/DIR=C:\Program Files\SubSync"
+        );
+        assert_eq!(format_inno_dir_arg(Path::new(r"\\?\C:\")), r"/DIR=C:\");
+    }
+
+    #[test]
+    fn detects_dev_portable_installed_and_manual_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev_exe = dir
+            .path()
+            .join("target")
+            .join("x86_64-pc-windows-gnu")
+            .join("release")
+            .join("subsync-desktop.exe");
+        assert_eq!(detect_install_kind(&dev_exe), InstallKind::DevBuild);
+
+        let portable = dir.path().join("portable");
+        fs::create_dir_all(portable.join("SubSync_data")).unwrap();
+        assert_eq!(
+            detect_install_kind(&portable.join("subsync-desktop.exe")),
+            InstallKind::Portable
+        );
+
+        let installed = dir.path().join("installed");
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("unins000.exe"), b"stub").unwrap();
+        assert_eq!(
+            detect_install_kind(&installed.join("subsync-desktop.exe")),
+            InstallKind::Installed
+        );
+
+        let plain = dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(
+            detect_install_kind(&plain.join("subsync-desktop.exe")),
+            InstallKind::Manual
+        );
     }
 }

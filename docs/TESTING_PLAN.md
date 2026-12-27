@@ -91,8 +91,8 @@ C:\Users\Ahmed Mekawi\AppData\Local\Programs\Python\Python313\python.exe -m pyte
 It produced `74 passed, 178 failed, 22 skipped, 34 errors, 15 warnings`.
 Failures were primarily caused by missing PyQt6 and optional Python media/sync
 dependencies, Windows permission behavior, and platform-specific assumptions;
-this was documented in [phase-0-triage.md](docs/migration/phase-0-triage.md) and
-was not a release gate.
+this was documented during Phase 0 migration triage (now removed from the tree;
+see git history) and was not a release gate.
 
 Removal is accepted only when:
 

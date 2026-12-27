@@ -1138,3 +1138,274 @@ fn watch_syncs_once_and_does_not_loop_on_own_output() {
     assert_eq!(summary["ok"], 1);
     assert_eq!(summary["failed"], 0);
 }
+
+/// Parse SRT start timestamps in milliseconds (`HH:MM:SS,mmm --> ...`).
+fn parse_srt_start_times_ms(srt: &str) -> Vec<i64> {
+    let mut starts = Vec::new();
+    for line in srt.lines() {
+        if let Some((start, _)) = line.split_once("-->") {
+            let start = start.trim().trim_start_matches('\u{feff}');
+            let (hms, ms) = start
+                .split_once(',')
+                .or_else(|| start.split_once('.'))
+                .unwrap_or_else(|| panic!("invalid SRT timestamp: {start}"));
+            let parts: Vec<i64> = hms
+                .split(':')
+                .map(|p| {
+                    p.parse::<i64>()
+                        .unwrap_or_else(|_| panic!("invalid time component in {start}"))
+                })
+                .collect();
+            assert_eq!(parts.len(), 3, "expected HH:MM:SS in {start}");
+            let ms = ms.parse::<i64>().expect("valid ms");
+            starts.push(parts[0] * 3_600_000 + parts[1] * 60_000 + parts[2] * 1_000 + ms);
+        }
+    }
+    starts
+}
+
+/// Format milliseconds as `HH:MM:SS,mmm`.
+fn fmt_srt_time(ms: i64) -> String {
+    let clamped = ms.max(0);
+    let h = clamped / 3_600_000;
+    let m = (clamped % 3_600_000) / 60_000;
+    let s = (clamped % 60_000) / 1_000;
+    let rem = clamped % 1_000;
+    format!("{h:02}:{m:02}:{s:02},{rem:03}")
+}
+
+/// Build a 16 kHz mono 16-bit PCM WAV containing distinct tone bursts at `windows_ms`.
+fn write_synthetic_wav(path: &Path, total_ms: usize, windows_ms: &[(usize, usize)]) {
+    let sample_rate = 16_000_usize;
+    let total_samples = total_ms * sample_rate / 1_000;
+    let mut pcm = Vec::with_capacity(total_samples * 2);
+    for i in 0..total_samples {
+        let t_ms = i * 1_000 / sample_rate;
+        let active = windows_ms
+            .iter()
+            .any(|&(start, end)| t_ms >= start && t_ms < end);
+        let sample: i16 = if active {
+            let phase = 2.0 * std::f64::consts::PI * 440.0 * (i as f64) / (sample_rate as f64);
+            (phase.sin() * 18_000.0) as i16
+        } else {
+            0
+        };
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+    let data_len = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&(sample_rate as u32).to_le_bytes());
+    wav.extend_from_slice(&((sample_rate * 2) as u32).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    std::fs::write(path, wav).expect("write synthetic wav");
+}
+
+/// Build an intentionally shifted SRT from true speech/tone `windows_ms`.
+fn build_shifted_srt(windows_ms: &[(usize, usize)], shift_ms: i64) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for (idx, &(start, end)) in windows_ms.iter().enumerate() {
+        let s = start as i64 + shift_ms;
+        let e = end as i64 + shift_ms;
+        let _ = writeln!(
+            out,
+            "{}\n{} --> {}\nSynthetic cue {}\n",
+            idx + 1,
+            fmt_srt_time(s),
+            fmt_srt_time(e),
+            idx + 1
+        );
+    }
+    out
+}
+
+#[test]
+fn sync_engine_aligns_drifted_srt_to_synthetic_wav_end_to_end() {
+    // Runs unconditionally (no ffmpeg needed): exercises real CLI + Symphonia
+    // native audio decoding + rustfft cross-correlation + SRT writing.
+    let windows: &[(usize, usize)] = &[
+        (1_000, 2_500),
+        (4_000, 5_100),
+        (6_800, 8_600),
+        (10_400, 11_900),
+        (13_500, 15_500),
+    ];
+    let shift_ms = 2_500_i64;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let wav = dir.path().join("synthetic_speech.wav");
+    let input_srt = dir.path().join("drifted.srt");
+    let output_srt = dir.path().join("aligned.srt");
+
+    write_synthetic_wav(&wav, 20_000, windows);
+    let drifted = build_shifted_srt(windows, shift_ms);
+    std::fs::write(&input_srt, &drifted).unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args([
+            "sync",
+            "--engine",
+            "ffsubsync",
+            "--output-encoding",
+            "utf8",
+            "--json",
+            "-o",
+        ])
+        .arg(&output_srt)
+        .arg(&wav)
+        .arg(&input_srt)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true, "{value:?}");
+    assert!(output_srt.is_file(), "synced SRT must exist");
+    // Original file must remain untouched.
+    assert_eq!(std::fs::read_to_string(&input_srt).unwrap(), drifted);
+
+    let synced_text = std::fs::read_to_string(&output_srt).unwrap();
+    let starts = parse_srt_start_times_ms(&synced_text);
+    assert_eq!(starts.len(), windows.len(), "{synced_text}");
+    for (idx, (&actual_ms, &(expected_ms, _))) in starts.iter().zip(windows.iter()).enumerate() {
+        let error_ms = (actual_ms - expected_ms as i64).abs();
+        assert!(
+            error_ms <= 250,
+            "cue {} misaligned: expected {} ms, got {} ms (err {} ms)\n{}",
+            idx + 1,
+            expected_ms,
+            actual_ms,
+            error_ms,
+            synced_text
+        );
+    }
+}
+
+#[test]
+fn sync_engine_aligns_drifted_srt_to_synthetic_mp4_video_end_to_end() {
+    // Generates a real short H.264/MPEG4+AAC .mp4 video via ffmpeg from the
+    // deterministic tone-burst track and runs the real SubSync engine on it.
+    let ffmpeg_ok = Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ffmpeg_ok {
+        eprintln!("skipping synthetic MP4 test: ffmpeg not available on PATH");
+        return;
+    }
+
+    let windows: &[(usize, usize)] = &[
+        (1_000, 2_500),
+        (4_000, 5_100),
+        (6_800, 8_600),
+        (10_400, 11_900),
+        (13_500, 15_500),
+    ];
+    let shift_ms = 2_500_i64;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.json");
+    let wav = dir.path().join("source.wav");
+    let mp4 = dir.path().join("synthetic_movie.mp4");
+    let input_srt = dir.path().join("synthetic_movie.srt");
+    let output_srt = dir.path().join("synthetic_movie.synced.srt");
+
+    write_synthetic_wav(&wav, 20_000, windows);
+    let ff = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=160x90:r=10:d=20",
+            "-i",
+        ])
+        .arg(&wav)
+        .args([
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "31",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "32k",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-shortest",
+        ])
+        .arg(&mp4)
+        .output()
+        .unwrap();
+    assert!(
+        ff.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&ff.stderr)
+    );
+    assert!(mp4.is_file());
+
+    let drifted = build_shifted_srt(windows, shift_ms);
+    std::fs::write(&input_srt, &drifted).unwrap();
+
+    let out = cli(dir.path())
+        .args(["--config-file"])
+        .arg(&cfg)
+        .args([
+            "sync",
+            "--engine",
+            "ffsubsync",
+            "--output-encoding",
+            "utf8",
+            "--json",
+            "-o",
+        ])
+        .arg(&output_srt)
+        .arg(&mp4)
+        .arg(&input_srt)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value = stdout_json(&out);
+    assert_eq!(value["ok"], true, "{value:?}");
+    let synced_text = std::fs::read_to_string(&output_srt).unwrap();
+    let starts = parse_srt_start_times_ms(&synced_text);
+    assert_eq!(starts.len(), windows.len(), "{synced_text}");
+    for (idx, (&actual_ms, &(expected_ms, _))) in starts.iter().zip(windows.iter()).enumerate() {
+        let error_ms = (actual_ms - expected_ms as i64).abs();
+        assert!(
+            error_ms <= 300,
+            "MP4 cue {} misaligned: expected {} ms, got {} ms (err {} ms)\n{}",
+            idx + 1,
+            expected_ms,
+            actual_ms,
+            error_ms,
+            synced_text
+        );
+    }
+}
