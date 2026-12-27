@@ -305,6 +305,11 @@ jobs:
             $validateOutput | ForEach-Object { Write-Host $_ }
             $warningsOnly = ($validateCode -ne 0) -and (($validateOutput -join "`n") -match 'Manifest validation succeeded with warnings\.') -and -not (($validateOutput -join "`n") -match 'Manifest Error:')
             if ($validateCode -ne 0 -and -not $warningsOnly) { throw "WinGet manifest validation failed" }
+            if ($warningsOnly) {
+              Write-Host "Accepting warnings-only WinGet validation exit code ($validateCode)."
+              # Reset $LASTEXITCODE so GitHub Actions pwsh wrapper does not fail the step.
+              $global:LASTEXITCODE = 0
+            }
           } else {
             Write-Warning "winget.exe is not available on this runner; generator schema checks were still run"
           }
