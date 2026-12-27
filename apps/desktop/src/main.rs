@@ -1326,6 +1326,105 @@ fn apply_qa_preview(win: &MainWindow) {
     }
 }
 
+/// Signed distance test for an axis-aligned rounded rectangle inside
+/// `[left, left + width] × [top, top + height]` with corner `radius`.
+fn in_rounded_rect(
+    point_x: f32,
+    point_y: f32,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+) -> bool {
+    let center_x = left + width * 0.5;
+    let center_y = top + height * 0.5;
+    let dx = (point_x - center_x).abs() - (width * 0.5 - radius);
+    let dy = (point_y - center_y).abs() - (height * 0.5 - radius);
+    let ox = dx.max(0.0);
+    let oy = dy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) <= radius
+}
+
+/// Sample the flat `SubSync` mark (`assets/logo/subsync-mark.svg`, `64×64`
+/// viewBox) at logical coordinate `(point_x, point_y)`.
+fn sample_brand_mark(point_x: f32, point_y: f32) -> [u8; 4] {
+    if !in_rounded_rect(point_x, point_y, 0.0, 0.0, 64.0, 64.0, 14.0) {
+        return [0, 0, 0, 0];
+    }
+    if in_rounded_rect(point_x, point_y, 12.0, 15.0, 40.0, 9.0, 4.5) {
+        return [0xF8, 0xFA, 0xFC, 0xFF];
+    }
+    if in_rounded_rect(point_x, point_y, 12.0, 28.0, 28.0, 9.0, 4.5) {
+        return [0x94, 0xA3, 0xB8, 0xFF];
+    }
+    if in_rounded_rect(point_x, point_y, 44.0, 28.0, 8.0, 9.0, 3.0)
+        || in_rounded_rect(point_x, point_y, 12.0, 41.0, 20.0, 9.0, 4.5)
+    {
+        return [0x2D, 0xD4, 0xBF, 0xFF];
+    }
+    [0x0B, 0x12, 0x20, 0xFF]
+}
+
+/// Render the `SubSync` brand mark to an anti-aliased RGBA buffer using 4×4
+/// supersampling. Matches `subsync-mark.svg` with zero extra runtime deps.
+fn render_brand_icon_rgba(size: u32) -> Vec<u8> {
+    const SAMPLES: u32 = 4;
+    let mut out = vec![0_u8; (size * size * 4) as usize];
+    let inv = 64.0 / (size * SAMPLES) as f32;
+    let area = (SAMPLES * SAMPLES) as f32;
+    for py in 0..size {
+        for px in 0..size {
+            let mut red = 0.0_f32;
+            let mut green = 0.0_f32;
+            let mut blue = 0.0_f32;
+            let mut alpha = 0.0_f32;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let sample_x = (px * SAMPLES + sx) as f32 + 0.5;
+                    let sample_y = (py * SAMPLES + sy) as f32 + 0.5;
+                    let [sr, sg, sb, sa] = sample_brand_mark(sample_x * inv, sample_y * inv);
+                    let af = f32::from(sa) / 255.0;
+                    red += f32::from(sr) * af;
+                    green += f32::from(sg) * af;
+                    blue += f32::from(sb) * af;
+                    alpha += af;
+                }
+            }
+            let idx = ((py * size + px) * 4) as usize;
+            if alpha > 0.0 {
+                out[idx] = (red / alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] = (green / alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] = (blue / alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = ((alpha / area) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Configure the native winit window icons so Windows taskbar hover previews,
+/// Alt-Tab, and the taskbar button display the `SubSync` mark instead of a
+/// generic program icon (`WM_SETICON` for both `ICON_SMALL` and `ICON_BIG`).
+fn install_window_icon_hook() {
+    let small_icon = winit::window::Icon::from_rgba(render_brand_icon_rgba(32), 32, 32).ok();
+    let big_icon = winit::window::Icon::from_rgba(render_brand_icon_rgba(256), 256, 256).ok();
+    let _ = slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .with_winit_window_attributes_hook(move |attrs| {
+            let attrs = attrs.with_window_icon(small_icon.clone());
+            #[cfg(windows)]
+            let attrs = {
+                use winit::platform::windows::WindowAttributesExtWindows as _;
+                attrs.with_taskbar_icon(big_icon.clone())
+            };
+            #[cfg(not(windows))]
+            let _ = &big_icon;
+            attrs
+        })
+        .select();
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
@@ -1355,6 +1454,7 @@ fn main() -> Result<(), slint::PlatformError> {
         initial_config.sync_tool = "auto".into();
     }
 
+    install_window_icon_hook();
     let ui = MainWindow::new()?;
     ui.set_version_text(VERSION.into());
     ui.set_repo_url(REPO_URL.into());
@@ -3584,5 +3684,17 @@ mod tests {
         assert!(content.contains("00:00:01,000 --> 00:00:01,200"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renders_brand_window_icon_with_transparent_corners_and_opaque_mark() {
+        let rgba = render_brand_icon_rgba(32);
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        // Top-left corner outside rx=14 rounded rect must be transparent.
+        assert_eq!(rgba[3], 0);
+        // Center area must be fully opaque and valid for winit Icon::from_rgba.
+        let center_alpha = rgba[(16 * 32 + 16) * 4 + 3];
+        assert_eq!(center_alpha, 255);
+        assert!(winit::window::Icon::from_rgba(rgba, 32, 32).is_ok());
     }
 }
