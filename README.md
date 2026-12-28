@@ -45,6 +45,16 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 ## ✨ Showcase
 
 <p align="center">
+  <img src="docs/screenshots/sync-ready.png" alt="SubSync main window with a video and subtitle ready to sync" width="840">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/review-fix.png" alt="SubSync Review &amp; fix panel catching overlapping and short cues" width="410">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/synced.png" alt="SubSync completion screen with first-line preview, nudge, and frame-rate drift controls" width="410">
+</p>
+
+<p align="center">
   <img src="apps/desktop/ui/assets/logo/subsync-mark-256.png" alt="SubSync app icon — flat high-contrast timeline mark" width="112">
   <br>
   <em>SubSync's crisp flat icon scales cleanly from 16×16 taskbar badges to 256×256 HiDPI displays on Windows 10 &amp; 11.</em>
