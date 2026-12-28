@@ -49,9 +49,9 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/review-fix.png" alt="SubSync Review &amp; fix panel catching overlapping and short cues" width="410">
+  <img src="docs/screenshots/review-fix.png" alt="SubSync optional cleanup card catching overlapping lines, very short lines, and text encoding before syncing" width="410">
   &nbsp;&nbsp;
-  <img src="docs/screenshots/synced.png" alt="SubSync completion screen with first-line preview, nudge, and frame-rate drift controls" width="410">
+  <img src="docs/screenshots/synced.png" alt="SubSync completion screen with first-line preview, Still out of sync timing fixes, and Open folder action" width="410">
 </p>
 
 <p align="center">
@@ -64,8 +64,8 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 | :--- | :--- |
 | 🎬 **Clear Video & Subtitle slots** | Always know which file is ready, which was auto-matched, and what's still missing. |
 | 🛡️ **Safe by default** | Your original subtitle stays untouched; SubSync saves a new `.synced` copy beside it. |
-| 🧹 **Review & fix with Undo** | Catches overlapping lines, broken encoding, and super-short flashes before syncing. |
-| ⏱️ **Nudge & drift repair** | Fine-tune by `±0.5 s` or fix PAL/NTSC frame-rate drift (`23.976 ↔ 25 fps`) in one click. |
+| 🧹 **Optional cleanup with Undo** | Catches overlapping lines, broken encoding, and super-short flashes before syncing. |
+| ⏱️ **Still out of sync? fixes** | Nudge by `±0.5 s` when everything is shifted, or correct film-speed drift (`23.976 ↔ 25 fps`) when timing gets worse over time. |
 | 🔄 **Built-in safe updates** | Checks for updates, downloads with live progress, verifies the file, and asks before restarting. |
 | 📦 **Zero extra setup** | Works natively on Windows and no FFmpeg needed for common MP3/AAC/FLAC/WAV/MKV files. |
 

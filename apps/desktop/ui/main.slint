@@ -92,6 +92,7 @@ export global Theme {
     out property <length> radius-sm: 4px;
     out property <length> radius-md: 6px;
     out property <length> radius-lg: 8px;
+    out property <length> scroll-gutter: 20px;
     out property <duration> motion-fast: 120ms;
     out property <duration> motion-base: 160ms;
     out property <duration> motion-slow: 180ms;
@@ -126,10 +127,10 @@ component AppButton inherits Rectangle {
         y: touch.pressed ? root.height * 0.03 : 0px;
         width: root.width - (touch.pressed ? root.width * 0.03 : 0px);
         height: root.height - (touch.pressed ? root.height * 0.06 : 0px);
-        border-radius: Theme.radius-md;
+        border-radius: root.compact ? Theme.radius-md : Theme.radius-lg;
         border-width: key-area.has-focus
             ? 2px
-            : ((root.primary && root.enabled) || root.ghost ? 0px : 1px);
+            : (root.ghost || !(root.primary && root.enabled) ? 1px : 0px);
         border-color: key-area.has-focus
             ? (root.primary && root.enabled ? Theme.on-primary : Theme.accent)
             : Theme.border-strong;
@@ -147,18 +148,31 @@ component AppButton inherits Rectangle {
         }
 
         label-row := HorizontalBox {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
             padding-left: 16px;
             padding-right: 16px;
+            padding-top: 0px;
+            padding-bottom: 0px;
             spacing: 8px;
             alignment: LayoutAlignment.center;
-            if root.show-icon : Image {
-                source: root.icon;
+            if root.show-icon : VerticalBox {
+                padding: 0px;
                 width: 16px;
-                height: 16px;
-                colorize: !root.enabled ? Theme.muted : root.primary ? Theme.on-primary : Theme.text;
+                height: 100%;
+                alignment: LayoutAlignment.center;
+                Image {
+                    source: root.icon;
+                    width: 16px;
+                    height: 16px;
+                    colorize: !root.enabled ? Theme.muted : root.primary ? Theme.on-primary : Theme.text;
+                }
             }
             Text {
                 text: root.label;
+                height: 100%;
                 font-size: 0.875rem;
                 font-weight: root.primary ? 600 : 500;
                 color: !root.enabled ? Theme.muted : root.primary ? Theme.on-primary : Theme.text;
@@ -210,17 +224,30 @@ component NavItem inherits Rectangle {
     accessible-enabled: root.enabled;
 
     HorizontalBox {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
         padding-left: 12px;
         padding-right: 12px;
+        padding-top: 0px;
+        padding-bottom: 0px;
         spacing: 12px;
-        Image {
-            source: root.icon;
+        VerticalBox {
+            padding: 0px;
             width: 18px;
-            height: 18px;
-            colorize: root.selected ? Theme.accent : root.enabled ? Theme.muted : Theme.faint;
+            height: 100%;
+            alignment: LayoutAlignment.center;
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: root.selected ? Theme.accent : root.enabled ? Theme.muted : Theme.faint;
+            }
         }
         Text {
             text: root.label;
+            height: 100%;
             font-size: 0.875rem;
             font-weight: root.selected ? 600 : 500;
             color: root.enabled ? (root.selected ? Theme.text : Theme.muted) : Theme.faint;
@@ -275,26 +302,41 @@ component PathPicker inherits Rectangle {
             color: Theme.muted;
         }
         HorizontalBox {
+            padding: 0px;
+            width: 100%;
+            height: 32px;
             spacing: 8px;
-            Image {
-                source: root.icon;
+            VerticalBox {
+                padding: 0px;
                 width: 16px;
-                height: 16px;
-                colorize: root.enabled ? Theme.muted : Theme.faint;
+                height: 100%;
+                alignment: LayoutAlignment.center;
+                Image {
+                    source: root.icon;
+                    width: 16px;
+                    height: 16px;
+                    colorize: root.enabled ? Theme.muted : Theme.faint;
+                }
             }
             Text {
                 text: root.text == "" ? root.placeholder : root.text;
+                height: 100%;
                 color: root.text == "" ? Theme.muted : Theme.text;
                 font-size: 0.875rem;
                 overflow: elide;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            AppButton {
-                label: root.text == "" ? "Browse" : "Change";
-                compact: true;
-                enabled: root.enabled;
-                clicked => { root.browse(); }
+            VerticalBox {
+                padding: 0px;
+                height: 100%;
+                alignment: LayoutAlignment.center;
+                AppButton {
+                    label: root.text == "" ? "Browse" : "Change";
+                    compact: true;
+                    enabled: root.enabled;
+                    clicked => { root.browse(); }
+                }
             }
         }
     }
@@ -309,6 +351,18 @@ component Card inherits Rectangle {
     opacity: Theme.reveal ? 1.0 : 0.95;
     animate opacity { duration: Theme.motion-slow; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     @children
+}
+
+// Shared vertical grid for every scrollable tab: identical horizontal
+// padding and 12px rhythm, plus a reserved right scrollbar gutter so the 14px
+// overlay scrollbar never crowds card borders or changes content widths.
+component ScrollColumn inherits VerticalBox {
+    width: 100%;
+    padding-left: Theme.scroll-gutter;
+    padding-right: Theme.scroll-gutter;
+    padding-top: 0px;
+    padding-bottom: 0px;
+    spacing: 12px;
 }
 
 component FormLabel inherits Text {
@@ -451,8 +505,14 @@ component DisclosureButton inherits Rectangle {
     accessible-expanded: root.expanded;
 
     row := HorizontalBox {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
         padding-left: 8px;
         padding-right: 12px;
+        padding-top: 0px;
+        padding-bottom: 0px;
         spacing: 8px;
         alignment: LayoutAlignment.start;
         VerticalBox {
@@ -542,20 +602,30 @@ component FileSlotCard inherits Rectangle {
     }
 
     HorizontalBox {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
         padding-left: 14px;
-        padding-right: 12px;
+        padding-right: 14px;
+        padding-top: 0px;
+        padding-bottom: 0px;
         spacing: 12px;
-        Rectangle {
+        VerticalBox {
+            padding: 0px;
             width: 34px;
-            height: 34px;
-            border-radius: Theme.radius-md;
-            background: root.warning-badge
-                ? Theme.danger-soft
-                : root.filled ? Theme.accent-soft : Theme.surface-2;
-            HorizontalBox {
-                alignment: LayoutAlignment.center;
-                padding: 0px;
+            height: 100%;
+            alignment: LayoutAlignment.center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: Theme.radius-md;
+                background: root.warning-badge
+                    ? Theme.danger-soft
+                    : root.filled ? Theme.accent-soft : Theme.surface-2;
                 Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                     source: root.icon;
                     width: 18px;
                     height: 18px;
@@ -567,33 +637,38 @@ component FileSlotCard inherits Rectangle {
         }
         VerticalBox {
             horizontal-stretch: 1;
+            height: 100%;
             alignment: LayoutAlignment.center;
             spacing: 2px;
             padding: 0px;
             HorizontalBox {
+                height: 20px;
                 spacing: 8px;
                 padding: 0px;
                 alignment: LayoutAlignment.start;
                 Text {
                     text: root.slot-label;
+                    height: 20px;
                     font-size: 0.75rem;
                     font-weight: 600;
                     color: Theme.muted;
                     vertical-alignment: center;
                 }
                 if root.badge-text != "" : Rectangle {
-                    height: 18px;
-                    border-radius: Theme.radius-sm;
+                    height: 20px;
+                    border-radius: 10px;
                     background: root.warning-badge
                         ? Theme.danger-soft
                         : root.accent-badge ? Theme.success-soft : Theme.surface-2;
                     HorizontalBox {
-                        padding-left: 6px;
-                        padding-right: 6px;
+                        height: 100%;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         padding-top: 0px;
                         padding-bottom: 0px;
                         Text {
                             text: root.badge-text;
+                            height: 100%;
                             font-size: 0.6875rem;
                             font-weight: 600;
                             color: root.warning-badge
@@ -613,11 +688,16 @@ component FileSlotCard inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        AppButton {
-            label: root.button-label;
-            compact: true;
-            enabled: root.enabled;
-            clicked => { root.clicked(); }
+        VerticalBox {
+            padding: 0px;
+            height: 100%;
+            alignment: LayoutAlignment.center;
+            AppButton {
+                label: root.button-label;
+                compact: true;
+                enabled: root.enabled;
+                clicked => { root.clicked(); }
+            }
         }
     }
 }
@@ -714,6 +794,8 @@ component TitleBar inherits Rectangle {
         width: parent.width - 138px;
         height: parent.height;
         padding-left: 14px;
+        padding-top: 0px;
+        padding-bottom: 0px;
         spacing: 10px;
         Image {
             source: @image-url("assets/logo/subsync-mark.svg");
@@ -825,25 +907,28 @@ export component MainWindow inherits Window {
     in-out property <bool> preview-image-available: false;
     in-out property <image> preview-image;
     in-out property <string> verify-status: "";
-    in-out property <string> drift-preset: "23.976 → 25 fps";
+    in-out property <string> drift-preset: "Film speed (23.976 → 25 fps)";
     in-out property <string> drift-status: "";
+    in-out property <bool> show-timing-help: false;
     property <[string]> drift-preset-model: [
-        "23.976 → 25 fps",
-        "25 → 23.976 fps",
-        "23.976 → 24 fps",
-        "24 → 23.976 fps",
-        "24 → 25 fps",
-        "25 → 24 fps",
-        "29.97 → 23.976 fps",
+        "Film speed (23.976 → 25 fps)",
+        "Film speed (25 → 23.976 fps)",
+        "Film speed (23.976 → 24 fps)",
+        "Film speed (24 → 23.976 fps)",
+        "Film speed (24 → 25 fps)",
+        "Film speed (25 → 24 fps)",
+        "Film speed (29.97 → 23.976 fps)",
     ];
 
     // Recents on the empty home screen
     in-out property <[RecentRow]> recent-rows;
 
-    // Silent pre-flight scan / Review & fix panel
+    // Silent pre-flight scan / optional cleanup panel
     in-out property <bool> scan-visible: false;
     in-out property <bool> scan-warning: false;
+    in-out property <string> scan-summary: "";
     in-out property <string> scan-detail: "";
+    in-out property <bool> show-scan-details: false;
     in-out property <string> scan-status: "";
     in-out property <bool> can-fix-issues: false;
     in-out property <bool> can-normalize: false;
@@ -979,7 +1064,12 @@ export component MainWindow inherits Window {
         Theme.dark = root.effective-dark;
         Palette.color-scheme = root.effective-dark ? ColorScheme.dark : ColorScheme.light;
     }
-    changed flow-state => { root.pulse-surface(); }
+    changed flow-state => {
+        root.pulse-surface();
+        if root.flow-state != FlowState.done {
+            root.show-timing-help = false;
+        }
+    }
     changed active-tab => {
         root.pulse-surface();
         if !root.is-running {
@@ -1048,6 +1138,8 @@ export component MainWindow inherits Window {
         }
 
         HorizontalBox {
+            padding: 0px;
+            spacing: 0px;
             // ---- Slim sidebar rail ----
             sidebar := Rectangle {
                 width: 184px;
@@ -1066,6 +1158,7 @@ export component MainWindow inherits Window {
                     spacing: 8px;
 
                     HorizontalBox {
+                        padding: 0px;
                         spacing: 12px;
                         Image {
                             source: @image-url("assets/logo/subsync-mark.svg");
@@ -1073,20 +1166,12 @@ export component MainWindow inherits Window {
                             height: 32px;
                             vertical-alignment: center;
                         }
-                        VerticalBox {
-                            spacing: 1px;
-                            alignment: LayoutAlignment.center;
-                            Text {
-                                text: "SubSync";
-                                font-size: 1rem;
-                                font-weight: 700;
-                                color: Theme.text;
-                            }
-                            Text {
-                                text: "Subtitle sync";
-                                font-size: 0.8125rem;
-                                color: Theme.muted;
-                            }
+                        Text {
+                            text: "SubSync";
+                            font-size: 1rem;
+                            font-weight: 700;
+                            color: Theme.text;
+                            vertical-alignment: center;
                         }
                     }
 
@@ -1094,9 +1179,58 @@ export component MainWindow inherits Window {
                     NavItem {
                         label: "Sync";
                         icon: @image-url("assets/icons/sync.svg");
-                        selected: root.active-tab == 0;
+                        selected: root.active-tab == 0 && !root.show-settings && !root.show-about && !root.show-log;
                         enabled: !root.is-running;
-                        clicked => { root.active-tab = 0; }
+                        clicked => {
+                            root.active-tab = 0;
+                            root.show-settings = false;
+                            root.show-about = false;
+                            root.show-log = false;
+                        }
+                    }
+
+                    Rectangle { height: 4px; background: transparent; }
+                    Text {
+                        text: "TOOLS";
+                        font-size: 0.6875rem;
+                        font-weight: 600;
+                        color: Theme.faint;
+                    }
+                    NavItem {
+                        label: "Shift";
+                        icon: @image-url("assets/icons/subtitle.svg");
+                        selected: root.active-tab == 1 && !root.show-settings && !root.show-about && !root.show-log;
+                        enabled: !root.is-running;
+                        clicked => {
+                            root.active-tab = 1;
+                            root.show-settings = false;
+                            root.show-about = false;
+                            root.show-log = false;
+                        }
+                    }
+                    NavItem {
+                        label: "Convert";
+                        icon: @image-url("assets/icons/convert.svg");
+                        selected: root.active-tab == 2 && !root.show-settings && !root.show-about && !root.show-log;
+                        enabled: !root.is-running;
+                        clicked => {
+                            root.active-tab = 2;
+                            root.show-settings = false;
+                            root.show-about = false;
+                            root.show-log = false;
+                        }
+                    }
+                    NavItem {
+                        label: "Batch";
+                        icon: @image-url("assets/icons/folder.svg");
+                        selected: root.active-tab == 3 && !root.show-settings && !root.show-about && !root.show-log;
+                        enabled: !root.is-running;
+                        clicked => {
+                            root.active-tab = 3;
+                            root.show-settings = false;
+                            root.show-about = false;
+                            root.show-log = false;
+                        }
                     }
 
                     Rectangle { vertical-stretch: 1; background: transparent; }
@@ -1135,9 +1269,14 @@ export component MainWindow inherits Window {
                     height: parent.height - 36px;
 
                     VerticalBox {
+                        padding: 0px;
                         spacing: 12px;
 
                         VerticalBox {
+                            padding-left: Theme.scroll-gutter;
+                            padding-right: Theme.scroll-gutter;
+                            padding-top: 0px;
+                            padding-bottom: 0px;
                             spacing: 3px;
                             Text {
                                 text: root.active-title;
@@ -1155,22 +1294,19 @@ export component MainWindow inherits Window {
                         // ---- Sync tab ----
                         if root.active-tab == 0 : ScrollView {
                             vertical-stretch: 1;
-                            VerticalBox {
-                                width: 100%;
-                                padding-right: 14px;
-                                spacing: 12px;
+                            ScrollColumn {
 
-                                // Primary drop zone
-                                if root.flow-state != FlowState.done : Rectangle {
-                                    height: root.reference-path == "" ? 148px : 84px;
+                                // Primary drop zone (empty state only)
+                                if root.reference-path == "" && root.flow-state != FlowState.done : Rectangle {
+                                    height: 148px;
                                     border-radius: Theme.radius-lg;
                                     border-width: root.drag-hover || drop-focus.has-focus ? 2px : 1px;
                                     border-color: root.drag-hover || drop-focus.has-focus
                                         ? Theme.accent
-                                        : (root.reference-path == "" ? Theme.border-strong : Theme.border);
+                                        : Theme.border-strong;
                                     background: root.drag-hover ? Theme.accent-soft : Theme.surface;
                                     accessible-role: button;
-                                    accessible-label: "Drop your video here — or click to browse";
+                                    accessible-label: "Drop your movie here — or click to browse";
 
                                     drop-focus := FocusScope {
                                         width: 100%;
@@ -1190,11 +1326,12 @@ export component MainWindow inherits Window {
                                         clicked => { root.pick-primary-file(); }
                                     }
 
-                                    if root.reference-path == "" : VerticalBox {
+                                    VerticalBox {
                                         alignment: LayoutAlignment.center;
                                         padding: 16px;
                                         spacing: 8px;
                                         HorizontalBox {
+                                            padding: 0px;
                                             alignment: LayoutAlignment.center;
                                             Image {
                                                 source: @image-url("assets/icons/film.svg");
@@ -1204,53 +1341,19 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         Text {
-                                            text: "Drop your video here — or click to browse";
+                                            text: "Drop your movie here — or click to browse";
                                             font-size: 1rem;
                                             font-weight: 600;
                                             color: Theme.text;
                                             horizontal-alignment: center;
                                         }
                                         Text {
-                                            text: "You can drop a video and its subtitle together, or a subtitle on its own.";
+                                            text: "Drop a video and subtitle together, or a subtitle on its own. Supports MP4, MKV, AVI, MP3, SRT, ASS, VTT, and more.";
                                             font-size: 0.8125rem;
                                             color: Theme.muted;
                                             horizontal-alignment: center;
                                             wrap: word-wrap;
                                             line-height-factor: 1.5;
-                                        }
-                                    }
-                                    if root.reference-path != "" : HorizontalBox {
-                                        padding-left: 16px;
-                                        padding-right: 12px;
-                                        spacing: 12px;
-                                        Image {
-                                            source: @image-url("assets/icons/film.svg");
-                                            width: 22px;
-                                            height: 22px;
-                                            colorize: Theme.accent;
-                                        }
-                                        VerticalBox {
-                                            horizontal-stretch: 1;
-                                            alignment: LayoutAlignment.center;
-                                            spacing: 2px;
-                                            Text {
-                                                text: "Drop another file here to replace";
-                                                font-size: 0.875rem;
-                                                font-weight: 500;
-                                                color: Theme.text;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: "Supports MP4, MKV, AVI, MP3, SRT, ASS, VTT";
-                                                font-size: 0.75rem;
-                                                color: Theme.muted;
-                                            }
-                                        }
-                                        AppButton {
-                                            label: "Pick files";
-                                            compact: true;
-                                            enabled: !root.is-running;
-                                            clicked => { root.pick-primary-file(); }
                                         }
                                     }
                                 }
@@ -1279,8 +1382,11 @@ export component MainWindow inherits Window {
                                             HorizontalBox {
                                                 padding-left: 12px;
                                                 padding-right: 12px;
+                                                padding-top: 0px;
+                                                padding-bottom: 0px;
                                                 spacing: 8px;
                                                 VerticalBox {
+                                                    padding: 0px;
                                                     horizontal-stretch: 1;
                                                     alignment: LayoutAlignment.center;
                                                     spacing: 1px;
@@ -1357,33 +1463,44 @@ export component MainWindow inherits Window {
                                     VerticalBox {
                                         padding: 14px;
                                         spacing: 10px;
-                                        Text {
-                                            text: "Review & fix";
-                                            font-size: 0.875rem;
-                                            font-weight: 600;
-                                            color: root.scan-warning ? Theme.warning : Theme.success;
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: root.can-fix-issues || root.can-normalize
+                                                    ? "Optional cleanup"
+                                                    : "Heads up";
+                                                font-size: 0.875rem;
+                                                font-weight: 600;
+                                                color: root.scan-warning ? Theme.warning : Theme.success;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
                                         }
-                                        Text {
-                                            text: root.scan-detail;
+                                        if root.scan-summary != "" : Text {
+                                            text: root.scan-summary;
                                             font-size: 0.8125rem;
                                             color: Theme.text;
                                             wrap: word-wrap;
                                             line-height-factor: 1.5;
                                         }
-                                        HorizontalBox {
+                                        if root.can-fix-issues || root.can-normalize || root.scan-detail != "" || root.can-undo : HorizontalBox {
+                                            padding: 0px;
+                                            width: 100%;
+                                            height: 32px;
                                             spacing: 8px;
-                                            if root.can-fix-issues : AppButton {
-                                                label: "Fix issues";
+                                            if root.can-fix-issues || root.can-normalize : AppButton {
+                                                label: "Clean up";
                                                 compact: true;
                                                 enabled: !root.is-running;
                                                 clicked => { root.apply-fixes(); }
                                             }
-                                            if root.can-normalize : AppButton {
-                                                label: "Normalize encoding";
-                                                compact: true;
-                                                enabled: !root.is-running;
-                                                clicked => { root.normalize-encoding(); }
+                                            if root.scan-detail != "" : DisclosureButton {
+                                                label: root.show-scan-details ? "Hide details" : "Details";
+                                                expanded: root.show-scan-details;
+                                                clicked => { root.show-scan-details = !root.show-scan-details; }
                                             }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
                                             if root.can-undo : AppButton {
                                                 label: "Undo";
                                                 compact: true;
@@ -1391,7 +1508,13 @@ export component MainWindow inherits Window {
                                                 enabled: !root.is-running;
                                                 clicked => { root.undo-fixes(); }
                                             }
-                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        }
+                                        if root.show-scan-details && root.scan-detail != "" : Text {
+                                            text: root.scan-detail;
+                                            font-size: 0.75rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                         if root.scan-status != "" : Text {
                                             text: root.scan-status;
@@ -1417,6 +1540,8 @@ export component MainWindow inherits Window {
                                 }
 
                                 if root.flow-state != FlowState.done : VerticalBox {
+                                    padding: 0px;
+                                    width: 100%;
                                     spacing: 8px;
                                     AppButton {
                                         label: root.flow-state == FlowState.syncing ? "Fixing subtitles..." : "Fix subtitles";
@@ -1459,6 +1584,7 @@ export component MainWindow inherits Window {
                                             value: root.progress;
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 12px;
                                             Text {
                                                 text: Math.round(root.progress * 100) + "%";
@@ -1482,6 +1608,7 @@ export component MainWindow inherits Window {
                                         padding: 14px;
                                         spacing: 8px;
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             Image {
                                                 source: @image-url("assets/icons/check.svg");
@@ -1561,6 +1688,7 @@ export component MainWindow inherits Window {
                                                     color: Theme.muted;
                                                 }
                                                 if root.preview-available : VerticalBox {
+                                                    padding: 0px;
                                                     spacing: 4px;
                                                     Text {
                                                         text: root.preview-timing;
@@ -1584,30 +1712,6 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        if root.preview-available : HorizontalBox {
-                                            spacing: 8px;
-                                            Text {
-                                                text: "Timing slightly off? Nudge the saved subtitle by half a second.";
-                                                font-size: 0.8125rem;
-                                                color: Theme.muted;
-                                                vertical-alignment: center;
-                                                horizontal-stretch: 1;
-                                                wrap: word-wrap;
-                                                line-height-factor: 1.5;
-                                            }
-                                            AppButton {
-                                                label: "-0.5s";
-                                                compact: true;
-                                                enabled: !root.is-running;
-                                                clicked => { root.nudge-verify(-0.5); }
-                                            }
-                                            AppButton {
-                                                label: "+0.5s";
-                                                compact: true;
-                                                enabled: !root.is-running;
-                                                clicked => { root.nudge-verify(0.5); }
-                                            }
-                                        }
                                         if root.verify-status != "" : Text {
                                             text: root.verify-status;
                                             font-size: 0.8125rem;
@@ -1616,37 +1720,120 @@ export component MainWindow inherits Window {
                                             line-height-factor: 1.5;
                                         }
                                         Rectangle { height: 1px; background: Theme.border; }
-                                        Text {
-                                            text: "Drifts further out of sync over time? Fix a frame-rate mismatch.";
-                                            font-size: 0.8125rem;
-                                            color: Theme.muted;
-                                            wrap: word-wrap;
-                                            line-height-factor: 1.5;
+                                        DisclosureButton {
+                                            label: "Still out of sync?";
+                                            expanded: root.show-timing-help;
+                                            enabled: !root.is-running;
+                                            clicked => { root.show-timing-help = !root.show-timing-help; }
                                         }
-                                        HorizontalBox {
+                                        if root.show-timing-help : VerticalBox {
+                                            padding: 0px;
                                             spacing: 8px;
-                                            ComboBox {
-                                                height: 36px;
-                                                horizontal-stretch: 1;
-                                                model: root.drift-preset-model;
-                                                current-value <=> root.drift-preset;
-                                                enabled: !root.is-running;
+                                            Text {
+                                                text: "Choose what sounds closest to what you are seeing.";
+                                                font-size: 0.8125rem;
+                                                color: Theme.muted;
+                                                wrap: word-wrap;
+                                                line-height-factor: 1.5;
                                             }
-                                            AppButton {
-                                                label: "Fix drift";
-                                                compact: true;
-                                                enabled: !root.is-running && root.last-output != "";
-                                                clicked => { root.fix-drift(); }
+                                            Rectangle {
+                                                border-radius: Theme.radius-md;
+                                                background: Theme.surface-2;
+                                                VerticalBox {
+                                                    padding: 10px;
+                                                    spacing: 6px;
+                                                    Text {
+                                                        text: "Everything is off by about the same amount";
+                                                        font-size: 0.8125rem;
+                                                        font-weight: 600;
+                                                        color: Theme.text;
+                                                        wrap: word-wrap;
+                                                        line-height-factor: 1.5;
+                                                    }
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        spacing: 8px;
+                                                        Text {
+                                                            text: "Nudge earlier or later in half-second steps.";
+                                                            font-size: 0.8125rem;
+                                                            color: Theme.muted;
+                                                            vertical-alignment: center;
+                                                            horizontal-stretch: 1;
+                                                            wrap: word-wrap;
+                                                            line-height-factor: 1.5;
+                                                        }
+                                                        HorizontalBox {
+                                                            padding: 0px;
+                                                            width: 144px;
+                                                            spacing: 8px;
+                                                            AppButton {
+                                                                label: "-0.5s";
+                                                                compact: true;
+                                                                horizontal-stretch: 1;
+                                                                enabled: !root.is-running && root.last-output != "";
+                                                                clicked => { root.nudge-verify(-0.5); }
+                                                            }
+                                                            AppButton {
+                                                                label: "+0.5s";
+                                                                compact: true;
+                                                                horizontal-stretch: 1;
+                                                                enabled: !root.is-running && root.last-output != "";
+                                                                clicked => { root.nudge-verify(0.5); }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
-                                        }
-                                        if root.drift-status != "" : Text {
-                                            text: root.drift-status;
-                                            font-size: 0.8125rem;
-                                            color: Theme.muted;
-                                            wrap: word-wrap;
-                                            line-height-factor: 1.5;
+                                            Rectangle {
+                                                border-radius: Theme.radius-md;
+                                                background: Theme.surface-2;
+                                                VerticalBox {
+                                                    padding: 10px;
+                                                    spacing: 6px;
+                                                    Text {
+                                                        text: "It starts okay, then drifts further out over time";
+                                                        font-size: 0.8125rem;
+                                                        font-weight: 600;
+                                                        color: Theme.text;
+                                                        wrap: word-wrap;
+                                                        line-height-factor: 1.5;
+                                                    }
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        spacing: 8px;
+                                                        ComboBox {
+                                                            height: 32px;
+                                                            horizontal-stretch: 1;
+                                                            model: root.drift-preset-model;
+                                                            current-value <=> root.drift-preset;
+                                                            enabled: !root.is-running;
+                                                        }
+                                                        AppButton {
+                                                            label: "Fix timing";
+                                                            compact: true;
+                                                            enabled: !root.is-running && root.last-output != "";
+                                                            clicked => { root.fix-drift(); }
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: "Usually caused by a slightly different film speed.";
+                                                        font-size: 0.8125rem;
+                                                        color: Theme.muted;
+                                                        wrap: word-wrap;
+                                                        line-height-factor: 1.5;
+                                                    }
+                                                }
+                                            }
+                                            if root.drift-status != "" : Text {
+                                                text: root.drift-status;
+                                                font-size: 0.8125rem;
+                                                color: Theme.muted;
+                                                wrap: word-wrap;
+                                                line-height-factor: 1.5;
+                                            }
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             AppButton {
                                                 label: "Open folder";
@@ -1687,6 +1874,7 @@ export component MainWindow inherits Window {
                                             line-height-factor: 1.5;
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             AppButton {
                                                 label: "Choose files";
@@ -1708,6 +1896,7 @@ export component MainWindow inherits Window {
 
                                 // Advanced disclosure (collapsed by default)
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 8px;
                                     DisclosureButton {
                                         label: "Advanced options";
@@ -1745,8 +1934,10 @@ export component MainWindow inherits Window {
 
                                         GroupLabel { text: "Output and engine"; }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 12px;
                                             VerticalBox {
+                                                padding: 0px;
                                                 horizontal-stretch: 1;
                                                 spacing: 4px;
                                                 Text {
@@ -1763,6 +1954,7 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                             VerticalBox {
+                                                padding: 0px;
                                                 horizontal-stretch: 1;
                                                 spacing: 4px;
                                                 Text {
@@ -1804,6 +1996,7 @@ export component MainWindow inherits Window {
                                             line-height-factor: 1.5;
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             AppButton {
                                                 label: "Scan video for subtitles";
@@ -1829,8 +2022,11 @@ export component MainWindow inherits Window {
                                             HorizontalBox {
                                                 padding-left: 12px;
                                                 padding-right: 8px;
+                                                padding-top: 0px;
+                                                padding-bottom: 0px;
                                                 spacing: 8px;
                                                 VerticalBox {
+                                                    padding: 0px;
                                                     horizontal-stretch: 1;
                                                     alignment: LayoutAlignment.center;
                                                     spacing: 1px;
@@ -1849,6 +2045,7 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
                                                 if row.extractable : HorizontalBox {
+                                                    padding: 0px;
                                                     spacing: 6px;
                                                     AppButton {
                                                         label: "Use as subtitle";
@@ -1877,6 +2074,7 @@ export component MainWindow inherits Window {
 
                                         GroupLabel { text: "Other tools"; }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             AppButton {
                                                 label: "Shift timestamps";
@@ -1907,10 +2105,7 @@ export component MainWindow inherits Window {
                         // ---- Shift tab ----
                         if root.active-tab == 1 : ScrollView {
                             vertical-stretch: 1;
-                            VerticalBox {
-                                width: 100%;
-                                padding-right: 14px;
-                                spacing: 12px;
+                            ScrollColumn {
                                 Card {
                                     VerticalBox {
                                         padding: 16px;
@@ -1924,6 +2119,7 @@ export component MainWindow inherits Window {
                                             browse => { root.pick-shift-subtitle(); }
                                         }
                                         VerticalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             Text {
                                                 text: "Shift by (seconds)";
@@ -1931,6 +2127,7 @@ export component MainWindow inherits Window {
                                                 color: Theme.muted;
                                             }
                                             HorizontalBox {
+                                                padding: 0px;
                                                 spacing: 8px;
                                                 LineEdit {
                                                     placeholder-text: "-1.5 or 0.25";
@@ -1944,17 +2141,24 @@ export component MainWindow inherits Window {
                                                     color: Theme.muted;
                                                     vertical-alignment: center;
                                                 }
-                                                AppButton {
-                                                    label: "-0.5s";
-                                                    compact: true;
-                                                    enabled: !root.is-running;
-                                                    clicked => { root.nudge-shift(-0.5); }
-                                                }
-                                                AppButton {
-                                                    label: "+0.5s";
-                                                    compact: true;
-                                                    enabled: !root.is-running;
-                                                    clicked => { root.nudge-shift(0.5); }
+                                                HorizontalBox {
+                                                    padding: 0px;
+                                                    width: 144px;
+                                                    spacing: 8px;
+                                                    AppButton {
+                                                        label: "-0.5s";
+                                                        compact: true;
+                                                        horizontal-stretch: 1;
+                                                        enabled: !root.is-running;
+                                                        clicked => { root.nudge-shift(-0.5); }
+                                                    }
+                                                    AppButton {
+                                                        label: "+0.5s";
+                                                        compact: true;
+                                                        horizontal-stretch: 1;
+                                                        enabled: !root.is-running;
+                                                        clicked => { root.nudge-shift(0.5); }
+                                                    }
                                                 }
                                             }
                                             Text {
@@ -1972,6 +2176,7 @@ export component MainWindow inherits Window {
                                             toggled => { root.settings-changed(); }
                                         }
                                         VerticalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             Text {
                                                 text: "Save shifted subtitle to";
@@ -1997,6 +2202,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 12px;
                                     AppButton {
                                         label: root.is-running ? "Shifting..." : "Shift subtitle";
@@ -2011,6 +2217,7 @@ export component MainWindow inherits Window {
                                         enabled: !root.is-running;
                                         clicked => { root.active-tab = 0; }
                                     }
+                                    Rectangle { horizontal-stretch: 1; background: transparent; }
                                 }
                                 if root.shift-output-preview != "" : Text {
                                     text: root.shift-output-preview;
@@ -2026,10 +2233,7 @@ export component MainWindow inherits Window {
                         // ---- Convert tab ----
                         if root.active-tab == 2 : ScrollView {
                             vertical-stretch: 1;
-                            VerticalBox {
-                                width: 100%;
-                                padding-right: 14px;
-                                spacing: 12px;
+                            ScrollColumn {
                                 Card {
                                     VerticalBox {
                                         padding: 16px;
@@ -2050,6 +2254,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 12px;
                                     AppButton {
                                         label: root.is-running ? "Converting..." : "Convert to SRT";
@@ -2064,6 +2269,7 @@ export component MainWindow inherits Window {
                                         enabled: !root.is-running;
                                         clicked => { root.active-tab = 0; }
                                     }
+                                    Rectangle { horizontal-stretch: 1; background: transparent; }
                                 }
                                 if root.convert-output-preview != "" : Text {
                                     text: root.convert-output-preview;
@@ -2079,10 +2285,7 @@ export component MainWindow inherits Window {
                         // ---- Batch tab ----
                         if root.active-tab == 3 : ScrollView {
                             vertical-stretch: 1;
-                            VerticalBox {
-                                width: 100%;
-                                padding-right: 14px;
-                                spacing: 12px;
+                            ScrollColumn {
                                 Card {
                                     VerticalBox {
                                         padding: 16px;
@@ -2101,6 +2304,7 @@ export component MainWindow inherits Window {
                                             color: Theme.muted;
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 8px;
                                             PathPicker {
                                                 label: "Video folder";
@@ -2130,6 +2334,7 @@ export component MainWindow inherits Window {
                                             browse => { root.pick-batch-output-dir(); }
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 16px;
                                             AppCheckBox {
                                                 text: "Include subfolders";
@@ -2158,6 +2363,7 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 16px;
                                             AppCheckBox {
                                                 text: "Repair overlaps, short cues, and fast reading after sync";
@@ -2174,6 +2380,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 12px;
                                     AppButton {
                                         label: "Load pairs";
@@ -2194,6 +2401,7 @@ export component MainWindow inherits Window {
                                         enabled: !root.is-running;
                                         clicked => { root.active-tab = 0; }
                                     }
+                                    Rectangle { horizontal-stretch: 1; background: transparent; }
                                 }
                                 Text {
                                     text: root.batch-summary;
@@ -2209,6 +2417,7 @@ export component MainWindow inherits Window {
                                     border-color: Theme.border;
                                     background: transparent;
                                     VerticalBox {
+                                        padding: 0px;
                                         alignment: LayoutAlignment.center;
                                         spacing: 4px;
                                         Text {
@@ -2235,8 +2444,11 @@ export component MainWindow inherits Window {
                                     HorizontalBox {
                                         padding-left: 12px;
                                         padding-right: 12px;
+                                        padding-top: 0px;
+                                        padding-bottom: 0px;
                                         spacing: 12px;
                                         VerticalBox {
+                                            padding: 0px;
                                             horizontal-stretch: 1;
                                             alignment: LayoutAlignment.center;
                                             spacing: 1px;
@@ -2254,6 +2466,7 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         VerticalBox {
+                                            padding: 0px;
                                             width: 200px;
                                             alignment: LayoutAlignment.center;
                                             spacing: 1px;
@@ -2282,12 +2495,19 @@ export component MainWindow inherits Window {
                         }
 
                         // Power-tab feedback stays inline; the main flow uses its state machine.
-                        if root.active-tab != 0 && root.status-text != "" : Text {
-                            text: root.status-text;
-                            font-size: 0.8125rem;
-                            color: root.status-color;
-                            wrap: word-wrap;
-                            line-height-factor: 1.5;
+                        HorizontalBox {
+                            vertical-stretch: 0;
+                            padding-left: Theme.scroll-gutter;
+                            padding-right: Theme.scroll-gutter;
+                            padding-top: 0px;
+                            padding-bottom: 0px;
+                            if root.active-tab != 0 && root.status-text != "" : Text {
+                                text: root.status-text;
+                                font-size: 0.8125rem;
+                                color: root.status-color;
+                                wrap: word-wrap;
+                                line-height-factor: 1.5;
+                            }
                         }
                     }
                 }
@@ -2315,9 +2535,13 @@ export component MainWindow inherits Window {
                 TouchArea { clicked => { } }
 
                 VerticalBox {
-                    padding: 20px;
+                    padding: 0px;
                     spacing: 12px;
                     HorizontalBox {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 20px;
+                        padding-bottom: 0px;
                         spacing: 12px;
                         Image {
                             source: @image-url("assets/icons/settings.svg");
@@ -2343,11 +2567,16 @@ export component MainWindow inherits Window {
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalBox {
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-top: 0px;
+                            padding-bottom: 20px;
                             width: 100%;
                             spacing: 12px;
 
                             GroupLabel { text: "Appearance"; }
                             HorizontalBox {
+                                padding: 0px;
                                 spacing: 16px;
                                 FormLabel { text: "Theme"; width: 210px; }
                                 ComboBox {
@@ -2361,6 +2590,7 @@ export component MainWindow inherits Window {
 
                             GroupLabel { text: "Syncing"; }
                             HorizontalBox {
+                                padding: 0px;
                                 spacing: 16px;
                                 FormLabel { text: "Sync engine"; width: 210px; }
                                 ComboBox {
@@ -2373,6 +2603,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             HorizontalBox {
+                                padding: 0px;
                                 spacing: 16px;
                                 FormLabel { text: "Save synced subtitle to"; width: 210px; }
                                 ComboBox {
@@ -2385,6 +2616,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.save-mode == "Destination folder" : HorizontalBox {
+                                padding: 0px;
                                 spacing: 16px;
                                 FormLabel { text: "Destination folder"; width: 210px; }
                                 LineEdit {
@@ -2402,6 +2634,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             HorizontalBox {
+                                padding: 0px;
                                 spacing: 16px;
                                 FormLabel { text: "Encoding for saved files"; width: 210px; }
                                 ComboBox {
@@ -2441,6 +2674,7 @@ export component MainWindow inherits Window {
                             }
 
                             if root.show-advanced : VerticalBox {
+                                padding: 0px;
                                 spacing: 12px;
                                 Rectangle { height: 1px; background: Theme.border; }
                                 GroupLabel { text: "Advanced"; }
@@ -2451,6 +2685,7 @@ export component MainWindow inherits Window {
                                     toggled => { root.settings-changed(); }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 16px;
                                     FormLabel { text: "Subtitle language (optional)"; width: 210px; }
                                     LineEdit {
@@ -2462,6 +2697,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 16px;
                                     FormLabel { text: "Force input encoding"; width: 210px; }
                                     LineEdit {
@@ -2473,6 +2709,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 16px;
                                     FormLabel { text: "Add to filename"; width: 210px; }
                                     LineEdit {
@@ -2490,6 +2727,7 @@ export component MainWindow inherits Window {
                                     toggled => { root.settings-changed(); }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 16px;
                                     FormLabel { text: "Extra alass options"; width: 210px; }
                                     LineEdit {
@@ -2501,6 +2739,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 16px;
                                     FormLabel { text: "Extra ffsubsync options"; width: 210px; }
                                     LineEdit {
@@ -2588,6 +2827,7 @@ export component MainWindow inherits Window {
                         padding: 20px;
                         spacing: 10px;
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 12px;
                             Image {
                                 source: @image-url("assets/logo/subsync-mark.svg");
@@ -2596,6 +2836,7 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         VerticalBox {
+                            padding: 0px;
                             spacing: 2px;
                             alignment: LayoutAlignment.center;
                             horizontal-stretch: 1;
@@ -2782,6 +3023,7 @@ export component MainWindow inherits Window {
                     }
                     Rectangle { vertical-stretch: 1; background: transparent; }
                     HorizontalBox {
+                        padding: 0px;
                         spacing: 8px;
                         AppButton {
                             label: "Open log";
@@ -2823,6 +3065,7 @@ export component MainWindow inherits Window {
                     padding: 20px;
                     spacing: 12px;
                     HorizontalBox {
+                        padding: 0px;
                         spacing: 12px;
                         Text {
                             text: "Session log";
@@ -2852,7 +3095,10 @@ export component MainWindow inherits Window {
                         background: Theme.surface-2;
                         ScrollView {
                             VerticalBox {
-                                padding: 12px;
+                                padding-left: 12px;
+                                padding-right: Theme.scroll-gutter;
+                                padding-top: 12px;
+                                padding-bottom: 12px;
                                 Text {
                                     text: root.log-text == "" ? "No log entries yet." : root.log-text;
                                     font-size: 0.8125rem;

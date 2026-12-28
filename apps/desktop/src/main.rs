@@ -792,13 +792,103 @@ fn scan_issue_summary(report: &RepairReport) -> Vec<String> {
     parts
 }
 
+fn plural_count(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+fn join_plain(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        many => {
+            let (last, rest) = many.split_last().expect("non-empty list");
+            format!("{}, and {last}", rest.join(", "))
+        }
+    }
+}
+
+fn plain_issue_summary(report: &RepairReport) -> Vec<String> {
+    let mut parts = Vec::new();
+    if report.overlaps_fixed > 0 {
+        parts.push(plural_count(
+            report.overlaps_fixed,
+            "overlapping line",
+            "overlapping lines",
+        ));
+    }
+    if report.durations_extended > 0 {
+        parts.push(plural_count(
+            report.durations_extended,
+            "very short line",
+            "very short lines",
+        ));
+    }
+    if report.cues_shortened > 0 {
+        parts.push(plural_count(
+            report.cues_shortened,
+            "line trimmed to avoid overlap",
+            "lines trimmed to avoid overlap",
+        ));
+    }
+    if report.cps_exceeded > 0 {
+        parts.push(plural_count(
+            report.cps_exceeded,
+            "too-fast line",
+            "too-fast lines",
+        ));
+    }
+    if report.hi_annotations_removed > 0 {
+        parts.push(plural_count(
+            report.hi_annotations_removed,
+            "accessibility tag",
+            "accessibility tags",
+        ));
+    }
+    if report.empty_cues_removed > 0 {
+        parts.push(plural_count(
+            report.empty_cues_removed,
+            "empty line",
+            "empty lines",
+        ));
+    }
+    parts
+}
+
 fn clear_scan(win: &MainWindow) {
     win.set_scan_visible(false);
     win.set_scan_warning(false);
+    win.set_scan_summary("".into());
     win.set_scan_detail("".into());
+    win.set_show_scan_details(false);
     win.set_can_fix_issues(false);
     win.set_can_normalize(false);
     win.set_can_undo(false);
+}
+
+fn set_scan_problem(win: &MainWindow, summary: String, can_undo: bool) {
+    win.set_scan_visible(true);
+    win.set_scan_warning(true);
+    win.set_scan_summary(summary.into());
+    win.set_scan_detail("".into());
+    win.set_can_fix_issues(false);
+    win.set_can_normalize(false);
+    win.set_can_undo(can_undo);
+}
+
+/// Keep the cleanup card visible so the user can read the result even when the
+/// re-scan found nothing left to fix.
+fn show_scan_message(win: &MainWindow, fallback_summary: &str, status: &str, warning: bool) {
+    win.set_scan_visible(true);
+    if win.get_scan_summary().trim().is_empty() {
+        win.set_scan_summary(fallback_summary.into());
+        win.set_scan_warning(warning);
+    }
+    win.set_scan_status(status.into());
 }
 
 /// silently inspect the selected subtitle for timing/text and encoding issues.
@@ -814,36 +904,29 @@ fn run_preflight_scan(win: &MainWindow, state: &UiState) {
         .as_ref()
         .is_some_and(|snapshot| snapshot.path == path);
     if is_image_subtitle_file(&path) {
-        win.set_scan_visible(true);
-        win.set_scan_warning(true);
-        win.set_scan_detail(image_subtitle_message(&path).into());
-        win.set_can_fix_issues(false);
-        win.set_can_normalize(false);
-        win.set_can_undo(false);
+        set_scan_problem(win, image_subtitle_message(&path), false);
         return;
     }
     let cfg = lock_state(&state.config).clone();
     let format = match text_subtitle_format(&path) {
         Ok(format) => format,
         Err(err) => {
-            win.set_scan_visible(true);
-            win.set_scan_warning(true);
-            win.set_scan_detail(format!("Could not inspect this subtitle: {err}").into());
-            win.set_can_fix_issues(false);
-            win.set_can_normalize(false);
-            win.set_can_undo(can_undo);
+            set_scan_problem(
+                win,
+                format!("Could not inspect this subtitle: {err}"),
+                can_undo,
+            );
             return;
         }
     };
     let raw = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) => {
-            win.set_scan_visible(true);
-            win.set_scan_warning(true);
-            win.set_scan_detail(format!("Could not read this subtitle: {err}").into());
-            win.set_can_fix_issues(false);
-            win.set_can_normalize(false);
-            win.set_can_undo(can_undo);
+            set_scan_problem(
+                win,
+                format!("Could not read this subtitle: {err}"),
+                can_undo,
+            );
             return;
         }
     };
@@ -854,29 +937,28 @@ fn run_preflight_scan(win: &MainWindow, state: &UiState) {
     ) {
         Ok(decoded) => decoded,
         Err(err) => {
-            win.set_scan_visible(true);
-            win.set_scan_warning(true);
-            win.set_scan_detail(format!("Could not decode this subtitle: {err}").into());
-            win.set_can_fix_issues(false);
-            win.set_can_normalize(false);
-            win.set_can_undo(can_undo);
+            set_scan_problem(
+                win,
+                format!("Could not decode this subtitle: {err}"),
+                can_undo,
+            );
             return;
         }
     };
     let cues = match parse_cues(&text, format) {
         Ok(cues) => cues,
         Err(err) => {
-            win.set_scan_visible(true);
-            win.set_scan_warning(true);
-            win.set_scan_detail(format!("Could not parse this subtitle: {err}").into());
-            win.set_can_fix_issues(false);
-            win.set_can_normalize(false);
-            win.set_can_undo(can_undo);
+            set_scan_problem(
+                win,
+                format!("Could not parse this subtitle: {err}"),
+                can_undo,
+            );
             return;
         }
     };
     let report = scan_cues(&cues);
     let issues = scan_issue_summary(&report);
+    let plain_issues = plain_issue_summary(&report);
     let issue_present = !issues.is_empty();
     let normalized = normalize_bytes(
         &raw,
@@ -916,8 +998,28 @@ fn run_preflight_scan(win: &MainWindow, state: &UiState) {
                 .to_string(),
         );
     }
+
+    let mut summary_parts = Vec::new();
+    if issue_present && supports_preserve {
+        summary_parts.push(format!(
+            "We can tidy up {} before syncing.",
+            join_plain(&plain_issues)
+        ));
+    } else if issue_present {
+        summary_parts.push(
+            "Some text issues in this format need the command-line tool to repair.".to_string(),
+        );
+    }
+    if encoding_issue {
+        summary_parts.push(
+            "We can also fix the text encoding so special characters display correctly."
+                .to_string(),
+        );
+    }
+
     win.set_scan_visible(issue_present || encoding_issue);
     win.set_scan_warning(issue_present || encoding_issue);
+    win.set_scan_summary(summary_parts.join(" ").into());
     win.set_scan_detail(lines.join("\n").into());
     win.set_can_fix_issues(issue_present && supports_preserve);
     win.set_can_normalize(encoding_issue);
@@ -984,7 +1086,12 @@ fn remember_recent_shared(
 }
 
 fn drift_preset_factor(preset: &str) -> Option<f64> {
-    let (from, to) = match preset.trim() {
+    let trimmed = preset.trim();
+    let normalized = trimmed
+        .strip_prefix("Film speed (")
+        .and_then(|value| value.strip_suffix(')'))
+        .unwrap_or(trimmed);
+    let (from, to) = match normalized {
         "23.976 → 25 fps" => (23.976, 25.0),
         "25 → 23.976 fps" => (25.0, 23.976),
         "23.976 → 24 fps" => (23.976, 24.0),
@@ -1167,6 +1274,9 @@ fn apply_qa_preview(win: &MainWindow) {
     if let Ok(theme) = std::env::var("SUBSYNC_QA_THEME") {
         win.set_theme_mode(theme.into());
     }
+    if std::env::var("SUBSYNC_QA_TIMING_HELP").is_ok_and(|value| value == "1") {
+        win.set_show_timing_help(true);
+    }
     if std::env::var("SUBSYNC_QA_RECENTS").is_ok_and(|value| value == "1") {
         win.set_recent_rows(ModelRc::new(VecModel::from(vec![
             RecentRow {
@@ -1182,10 +1292,17 @@ fn apply_qa_preview(win: &MainWindow) {
     if std::env::var("SUBSYNC_QA_SCAN").is_ok_and(|value| value == "1") {
         win.set_scan_visible(true);
         win.set_scan_warning(true);
+        win.set_scan_summary(
+            "We can tidy up 3 overlapping lines, 2 very short lines, and 1 accessibility tag before syncing. We can also fix the text encoding so special characters display correctly."
+                .into(),
+        );
         win.set_scan_detail(
             "Found: 3 overlapping cue(s), 2 short cue(s), 1 hearing-impaired tag(s)\nEncoding: windows-1252 — normalize to clean UTF-8"
                 .into(),
         );
+        if std::env::var("SUBSYNC_QA_SCAN_DETAILS").is_ok_and(|value| value == "1") {
+            win.set_show_scan_details(true);
+        }
         win.set_can_fix_issues(true);
         win.set_can_normalize(true);
         win.set_can_undo(true);
@@ -1302,7 +1419,8 @@ fn apply_qa_preview(win: &MainWindow) {
             set_files(win, &reference, &sup, false);
             win.set_scan_visible(true);
             win.set_scan_warning(true);
-            win.set_scan_detail(image_subtitle_message(&sup).into());
+            win.set_scan_summary(image_subtitle_message(&sup).into());
+            win.set_scan_detail("".into());
             win.set_can_fix_issues(false);
             win.set_can_normalize(false);
             win.set_can_undo(false);
@@ -2181,45 +2299,88 @@ fn main() -> Result<(), slint::PlatformError> {
             if path.as_os_str().is_empty() {
                 return;
             }
-            if let Err(err) = snapshot_original(&state, &path) {
-                win.set_scan_status(format!("Could not start repair: {err}").into());
+            let can_fix = win.get_can_fix_issues();
+            let can_normalize = win.get_can_normalize();
+            if !can_fix && !can_normalize {
                 return;
             }
-            let opts = RepairOptions {
-                strip_hi: true,
-                ..Default::default()
-            };
-            match repair_subtitle_in_place(&path, &opts) {
-                Ok(report) => {
-                    if !report.changed() {
-                        *lock_state(&state.undo) = None;
+            if let Err(err) = snapshot_original(&state, &path) {
+                win.set_scan_status(format!("Could not start cleanup: {err}").into());
+                return;
+            }
+            let mut messages = Vec::new();
+            let mut changed = false;
+            if can_fix {
+                let opts = RepairOptions {
+                    strip_hi: true,
+                    ..Default::default()
+                };
+                match repair_subtitle_in_place(&path, &opts) {
+                    Ok(report) => {
+                        if report.changed() {
+                            changed = true;
+                            messages.push(format!(
+                                "Cleaned up {}.",
+                                join_plain(&plain_issue_summary(&report))
+                            ));
+                        }
                     }
-                    let message = if report.changed() {
-                        format!(
-                            "Fixed {} cue(s): {} overlaps, {} short durations, {} fast lines, {} hearing-impaired tags removed.",
-                            report.cues_out,
-                            report.overlaps_fixed,
-                            report.durations_extended,
-                            report.cps_exceeded,
-                            report.hi_annotations_removed
-                        )
-                    } else {
-                        "No changes were needed.".to_string()
-                    };
-                    run_preflight_scan(&win, &state);
-                    win.set_scan_status(message.clone().into());
-                    set_status(&win, StatusKind::Ok, &format!("Done: {message}"));
-                    push_log(&win, &format!("Review & fix: {message}"));
-                }
-                Err(err) => {
-                    *lock_state(&state.undo) = None;
-                    let message = format!("Could not repair this subtitle: {err}");
-                    run_preflight_scan(&win, &state);
-                    win.set_scan_status(message.clone().into());
-                    set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
-                    push_log(&win, &format!("Review & fix failed: {err}"));
+                    Err(err) => {
+                        *lock_state(&state.undo) = None;
+                        let message = format!("Could not clean up this subtitle: {err}");
+                        run_preflight_scan(&win, &state);
+                        show_scan_message(
+                            &win,
+                            "Could not clean up this subtitle.",
+                            &message,
+                            true,
+                        );
+                        set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
+                        push_log(&win, &format!("Review & fix failed: {err}"));
+                        return;
+                    }
                 }
             }
+            if can_normalize {
+                let cfg = lock_state(&state.config).clone();
+                match normalize_encoding_file(&cfg, &path, &path, &TextJobOptions::default(), false)
+                {
+                    Ok(_) => {
+                        changed = true;
+                        messages.push("Fixed the text encoding.".to_string());
+                    }
+                    Err(err) => {
+                        let message = format!("Could not fix the text encoding: {err}");
+                        run_preflight_scan(&win, &state);
+                        show_scan_message(&win, "Could not fix the text encoding.", &message, true);
+                        set_status(&win, StatusKind::Failed, &format!("Failed: {message}"));
+                        push_log(&win, &format!("Encoding normalization failed: {err}"));
+                        return;
+                    }
+                }
+            }
+            if !changed {
+                *lock_state(&state.undo) = None;
+            }
+            let message = if messages.is_empty() {
+                "No changes were needed.".to_string()
+            } else {
+                messages.join(" ")
+            };
+            run_preflight_scan(&win, &state);
+            if changed {
+                win.set_scan_visible(true);
+                win.set_scan_warning(false);
+                win.set_scan_summary(format!("{message} Ready to sync.").into());
+                win.set_scan_status("You can undo this before syncing if needed.".into());
+            } else {
+                win.set_scan_visible(true);
+                win.set_scan_warning(false);
+                win.set_scan_summary("No cleanup was needed. Ready to sync.".into());
+                win.set_scan_status("".into());
+            }
+            set_status(&win, StatusKind::Ok, &format!("Done: {message}"));
+            push_log(&win, &format!("Review & fix: {message}"));
         });
     }
     {
@@ -2275,7 +2436,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 Ok(()) => {
                     run_preflight_scan(&win, &state);
                     let message = "Restored the original subtitle.";
-                    win.set_scan_status(message.into());
+                    show_scan_message(&win, message, message, false);
                     set_status(&win, StatusKind::Ok, &format!("Done: {message}"));
                     push_log(&win, "Review & fix: restored original subtitle bytes.");
                 }
@@ -2473,14 +2634,18 @@ fn main() -> Result<(), slint::PlatformError> {
                             } else {
                                 win.set_preview_image_available(false);
                             }
-                            let text = format!(
-                                "Drift fixed for {preset} (factor {factor:.4}) → {}",
-                                output_path.display()
-                            );
+                            let text =
+                                format!("Timing corrected. Saved to {}", output_path.display());
                             win.set_drift_status(text.clone().into());
                             win.set_verify_status("".into());
                             set_status(win, StatusKind::Ok, &format!("Done: {text}"));
-                            push_log(win, &format!("Drift fix: {text}"));
+                            push_log(
+                                win,
+                                &format!(
+                                    "Drift fix: {preset} (factor {factor:.4}) → {}",
+                                    output_path.display()
+                                ),
+                            );
                         }
                         Err(err) => {
                             let text = format!("Failed: could not fix drift: {err}");
@@ -3640,8 +3805,27 @@ mod tests {
         assert!((f_23976_to_25 - 23.976 / 25.0).abs() < 1e-6);
         let f_23976_to_24 = drift_preset_factor("23.976 → 24 fps").unwrap();
         assert!((f_23976_to_24 - 23.976 / 24.0).abs() < 1e-6);
+        let friendly = drift_preset_factor("Film speed (23.976 → 25 fps)").unwrap();
+        assert!((friendly - f_23976_to_25).abs() < 1e-9);
         assert!(drift_preset_factor("24 → 23.976 fps").is_some());
         assert!(drift_preset_factor("unknown").is_none());
+    }
+
+    #[test]
+    fn plain_scan_summary_uses_everyday_language() {
+        let report = RepairReport {
+            overlaps_fixed: 3,
+            durations_extended: 2,
+            hi_annotations_removed: 1,
+            ..Default::default()
+        };
+        let parts = plain_issue_summary(&report);
+        assert_eq!(
+            join_plain(&parts),
+            "3 overlapping lines, 2 very short lines, and 1 accessibility tag"
+        );
+        assert!(!join_plain(&parts).contains("cue"));
+        assert!(!join_plain(&parts).contains("hearing-impaired"));
     }
 
     #[test]
