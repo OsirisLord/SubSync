@@ -82,8 +82,6 @@ If SubSync saved your movie night, optional support helps keep development going
 
 - **GitHub Sponsors:** [github.com/sponsors/OsirisLord](https://github.com/sponsors/OsirisLord)
 - **PayPal:** [paypal.me/AhmedElMekawi](https://paypal.me/AhmedElMekawi)
-- **Bitcoin (BTC):** `16qzX5qxR7vEy6bb9mF7TybJawY2saBtZq`
-
 ---
 
 <details>
