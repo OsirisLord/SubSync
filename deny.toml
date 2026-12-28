@@ -17,3 +17,12 @@ allow = [
     "BSL-1.0",
 ]
 confidence-threshold = 0.8
+
+[advisories]
+ignore = [
+    # zbus 5.x is pulled in only by Linux desktop accessibility/portal crates
+    # (Slint/winit -> accesskit_unix/atspi, rfd -> ashpd). It is not compiled
+    # into SubSync's Windows release artifacts, and no patched 5.x release
+    # exists yet (the fix landed in zbus 6.9.0).
+    { id = "RUSTSEC-2026-0724", reason = "Linux-only transitive dependency; not built for Windows artifacts and no patched 5.x release is available yet." },
+]
