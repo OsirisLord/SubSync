@@ -6,11 +6,12 @@
 //! Wraps the bundled `alass-cli.exe` / `PATH` binary cleanly behind [`SyncEngine`].
 //! Direct `alass-core` crate linkage is planned for the follow-up Stage 1 iteration.
 
-use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
+use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest, emit_stage};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Instant;
-use subsync_core::{EngineId, SyncOutcome, SyncStatus};
+use subsync_core::{EngineId, ProgressEvent, ReferenceKind, SyncOutcome, SyncStatus};
 use subsync_platform::{find_on_path, run_command_cancellable, silent_command};
 use subsync_subtitle::encoding::decode_bytes;
 
@@ -193,6 +194,21 @@ impl SyncEngine for AlassEngine {
             };
             Err(EngineError::Failed(detail))
         }
+    }
+
+    fn synchronize_with_progress(
+        &self,
+        req: &SyncRequest,
+        cancel: &AtomicBool,
+        progress: Option<&Sender<ProgressEvent>>,
+    ) -> Result<SyncOutcome, EngineError> {
+        let stage = if req.reference_kind == ReferenceKind::Subtitle {
+            "Comparing subtitles…"
+        } else {
+            "Aligning speech…"
+        };
+        emit_stage(progress, 25, stage);
+        self.synchronize(req, cancel)
     }
 }
 

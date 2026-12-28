@@ -11,11 +11,14 @@
 //! 4. Cross-correlate using `rustfft` and search standard cinema/PAL/NTSC framerate ratios.
 //! 5. Report normalized correlation / peak-to-sidelobe ratio for **"Needs Review"** gating.
 
-use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest};
+use crate::traits::{EngineCapabilities, EngineError, SyncEngine, SyncRequest, emit_stage};
 use rustfft::{FftPlanner, num_complex::Complex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Instant;
-use subsync_core::{EngineId, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus};
+use subsync_core::{
+    EngineId, ProgressEvent, ReferenceKind, SubtitleFormat, SyncOutcome, SyncStatus,
+};
 use subsync_media::extract_audio_pcm_16k_cancellable;
 use subsync_subtitle::convert::parse_cues;
 use subsync_subtitle::encoding::{decode_bytes, encode_text};
@@ -305,6 +308,15 @@ impl SyncEngine for NativeFfsubsyncEngine {
         req: &SyncRequest,
         cancel: &AtomicBool,
     ) -> Result<SyncOutcome, EngineError> {
+        self.synchronize_with_progress(req, cancel, None)
+    }
+
+    fn synchronize_with_progress(
+        &self,
+        req: &SyncRequest,
+        cancel: &AtomicBool,
+        progress: Option<&Sender<ProgressEvent>>,
+    ) -> Result<SyncOutcome, EngineError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
@@ -326,6 +338,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
         let native_args = NativeFfsubsyncArgs::parse(&req.custom_args)?;
         let subtitle_reference = req.reference_kind == ReferenceKind::Subtitle;
         let reference_signal = if subtitle_reference {
+            emit_stage(progress, 15, "Comparing subtitles…");
             // Subtitle-to-subtitle sync: rasterize both cue lists onto the same
             // 10 ms grid and cross-correlate directly (no audio extraction needed).
             let ref_format = SubtitleFormat::from_path(&req.reference_path).ok_or_else(|| {
@@ -346,8 +359,10 @@ impl SyncEngine for NativeFfsubsyncEngine {
                 .unwrap_or(0)
                 .max(BIN_MS as i64);
             let total_bins = (max_end as usize / BIN_MS) + 1;
+            emit_stage(progress, 55, "Aligning timing…");
             rasterize_cues(&ref_spans, total_bins, BIN_MS)
         } else {
+            emit_stage(progress, 12, "Extracting audio…");
             let pcm = extract_audio_pcm_16k_cancellable(&req.reference_path, cancel)?;
             if cancel.load(Ordering::Relaxed) {
                 return Err(EngineError::Cancelled);
@@ -357,6 +372,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
                     "no audio samples were decoded from the reference".into(),
                 ));
             }
+            emit_stage(progress, 60, "Aligning speech…");
             compute_energy_vad(&pcm)
         };
         let best = search_best_offset_and_ratio_limited(
@@ -377,6 +393,7 @@ impl SyncEngine for NativeFfsubsyncEngine {
         if cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }
+        emit_stage(progress, 88, "Saving synced subtitle…");
         let shifted = shift_subtitle_text(&text, format, best.offset_ms)?;
         let encoded = encode_text(&shifted, &req.output_encoding, in_enc);
         std::fs::write(&req.output_path, encoded)?;

@@ -114,21 +114,9 @@ pub fn run_sync(
         let Some(engine) = refs.iter().find(|e| e.id() == *engine_id) else {
             continue;
         };
-        if let Some(tx) = progress {
-            let _ = tx.send(ProgressEvent::Percent {
-                percent: 15,
-                stage: format!("Running {engine_id}..."),
-            });
-        }
-        match engine.synchronize(req, cancel) {
+        match engine.synchronize_with_progress(req, cancel, progress) {
             Ok(mut outcome) => {
                 outcome.fallback_used = attempt > 0;
-                if let Some(tx) = progress {
-                    let _ = tx.send(ProgressEvent::Percent {
-                        percent: 100,
-                        stage: "Done".into(),
-                    });
-                }
                 return outcome;
             }
             Err(err) => {

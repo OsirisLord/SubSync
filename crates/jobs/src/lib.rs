@@ -497,6 +497,12 @@ pub fn execute_sync(
         Some(engine) => Some(engine),
         None => configured_engine(cfg)?,
     };
+    if let Some(tx) = progress {
+        let _ = tx.send(ProgressEvent::Percent {
+            percent: 5,
+            stage: "Preparing…".into(),
+        });
+    }
     let engine_for_gates = engine_id.unwrap_or(EngineId::Ffsubsync);
     let engine_name = engine_id.map_or_else(
         || {
@@ -663,6 +669,13 @@ pub fn execute_sync(
     };
     let outcome = run_sync(&req, engine_id, cancel, progress);
     prepared.cleanup(cfg.keep_extracted_subtitles);
+
+    if let Some(tx) = progress {
+        let _ = tx.send(ProgressEvent::Percent {
+            percent: 95,
+            stage: "Finishing up…".into(),
+        });
+    }
 
     // Remove converted temporaries unless the keep flags say otherwise
     // (upstream `finally` block cleanup).

@@ -6,7 +6,8 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use subsync_core::{EngineId, OutputEncoding, ReferenceKind, SyncOutcome};
+use std::sync::mpsc::Sender;
+use subsync_core::{EngineId, OutputEncoding, ProgressEvent, ReferenceKind, SyncOutcome};
 use thiserror::Error;
 
 /// Errors raised while probing or executing a synchronization engine.
@@ -75,6 +76,16 @@ pub struct SyncRequest {
     pub custom_args: Vec<String>,
 }
 
+/// Emit a plain-language sync stage to an optional progress channel.
+pub(crate) fn emit_stage(progress: Option<&Sender<ProgressEvent>>, percent: u8, stage: &str) {
+    if let Some(tx) = progress {
+        let _ = tx.send(ProgressEvent::Percent {
+            percent,
+            stage: stage.to_string(),
+        });
+    }
+}
+
 /// Common interface for all native and optional synchronization engines.
 pub trait SyncEngine: Send + Sync {
     fn id(&self) -> EngineId;
@@ -95,6 +106,19 @@ pub trait SyncEngine: Send + Sync {
         req: &SyncRequest,
         cancel: &AtomicBool,
     ) -> Result<SyncOutcome, EngineError>;
+
+    /// Execute synchronization while optionally reporting plain-language
+    /// stages through `progress`. Engines that do not override this fall back
+    /// to [`SyncEngine::synchronize`].
+    fn synchronize_with_progress(
+        &self,
+        req: &SyncRequest,
+        cancel: &AtomicBool,
+        progress: Option<&Sender<ProgressEvent>>,
+    ) -> Result<SyncOutcome, EngineError> {
+        let _ = progress;
+        self.synchronize(req, cancel)
+    }
 
     fn info(&self) -> EngineInfo {
         EngineInfo {

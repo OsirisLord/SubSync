@@ -11,7 +11,7 @@ WinGet manifest schema `1.12.0` with matching YAML language-server schema header
 ## Generate and validate locally
 
 ```powershell
-$version = "0.1.4"
+$version = "0.1.5"
 $installer = "dist/SubSync-$version-windows-x64-setup.exe"
 $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash
 & .\packaging\winget\New-Manifest.ps1 `
@@ -42,7 +42,7 @@ files from the GitHub Release into a folder):
 
 ```powershell
 wingetcreate submit `
-  --prtitle "New package: OsirisLord.SubSync version 0.1.4" `
+  --prtitle "New package: OsirisLord.SubSync version 0.1.5" `
   --token <GITHUB_PAT> `
   dist/winget
 ```
@@ -56,7 +56,7 @@ Once `OsirisLord.SubSync` is accepted into `microsoft/winget-pkgs`, submit
 updates with:
 
 ```powershell
-$version = "0.1.4"
+$version = "0.1.5"
 wingetcreate update OsirisLord.SubSync `
   -v $version `
   -u "https://github.com/OsirisLord/SubSync/releases/download/v$version/SubSync-$version-windows-x64-setup.exe" `

@@ -496,6 +496,7 @@ fn clear_preview(win: &MainWindow) {
     win.set_preview_image_available(false);
     win.set_preview_image(slint::Image::default());
     win.set_verify_status("".into());
+    win.set_match_hint("".into());
     win.set_drift_status("".into());
     win.set_last_output("".into());
 }
@@ -578,6 +579,19 @@ fn outcome_status_text(status: SyncStatus, message: &str) -> String {
         SyncStatus::NeedsReview => format!("Needs Review: {message}"),
         SyncStatus::Failed => format!("Failed: {message}"),
         SyncStatus::Cancelled => "Cancelled.".to_string(),
+    }
+}
+
+/// Only surface match quality as plain guidance inside the result card's
+/// "Still out of sync?" disclosure.
+fn match_quality_hint(status: SyncStatus, subtitle_reference: bool) -> &'static str {
+    if status != SyncStatus::NeedsReview {
+        return "";
+    }
+    if subtitle_reference {
+        "Low subtitle match—try a different reference file."
+    } else {
+        "Low audio match—try a different track."
     }
 }
 
@@ -1277,6 +1291,9 @@ fn apply_qa_preview(win: &MainWindow) {
     if std::env::var("SUBSYNC_QA_TIMING_HELP").is_ok_and(|value| value == "1") {
         win.set_show_timing_help(true);
     }
+    if let Ok(hint) = std::env::var("SUBSYNC_QA_MATCH_HINT") {
+        win.set_match_hint(hint.into());
+    }
     if std::env::var("SUBSYNC_QA_RECENTS").is_ok_and(|value| value == "1") {
         win.set_recent_rows(ModelRc::new(VecModel::from(vec![
             RecentRow {
@@ -1305,7 +1322,9 @@ fn apply_qa_preview(win: &MainWindow) {
         }
         win.set_can_fix_issues(true);
         win.set_can_normalize(true);
-        win.set_can_undo(true);
+        if std::env::var("SUBSYNC_QA_UNDO").is_ok_and(|value| value == "1") {
+            win.set_can_undo(true);
+        }
     }
     if std::env::var("SUBSYNC_QA_EMBEDDED").is_ok_and(|value| value == "1") {
         win.set_embedded_summary(
@@ -1396,8 +1415,8 @@ fn apply_qa_preview(win: &MainWindow) {
             set_files(win, &reference, &subtitle, false);
             win.set_is_running(true);
             win.set_flow_state(FlowState::Syncing);
-            win.set_progress(0.45);
-            win.set_status_text("Matching subtitle timing...".into());
+            win.set_progress(0.62);
+            win.set_status_text("Aligning speech…".into());
         }
         "done" => {
             set_files(win, &reference, &subtitle, true);
@@ -2908,6 +2927,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let cfg = lock_state(&state.config).clone();
             let engine_override = engine_override_from_label(&win.get_engine_override());
             let opts = sync_job_options(&cfg, win.get_overwrite_input());
+            let subtitle_reference = SubtitleFormat::from_path(&reference).is_some();
 
             cancel_flag.store(false, Ordering::Relaxed);
             win.set_is_running(true);
@@ -2915,7 +2935,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_error_message("".into());
             win.set_progress(0.05);
             clear_preview(&win);
-            set_status(&win, StatusKind::Info, "Preparing synchronization...");
+            set_status(&win, StatusKind::Info, "Preparing…");
             push_log(&win, &format!("Reference: {}", reference.display()));
             push_log(&win, &format!("Subtitle: {}", subtitle.display()));
 
@@ -2961,6 +2981,9 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok(job) => {
                             let ok = job.ok();
                             let outcome = job.outcome;
+                            win.set_match_hint(
+                                match_quality_hint(outcome.status, subtitle_reference).into(),
+                            );
                             let text = outcome_status_text(outcome.status, &outcome.message);
                             set_status(win, outcome_kind(outcome.status), &text);
                             if ok {
@@ -3809,6 +3832,20 @@ mod tests {
         assert!((friendly - f_23976_to_25).abs() < 1e-9);
         assert!(drift_preset_factor("24 → 23.976 fps").is_some());
         assert!(drift_preset_factor("unknown").is_none());
+    }
+
+    #[test]
+    fn match_quality_hint_only_appears_for_needs_review() {
+        assert_eq!(
+            match_quality_hint(SyncStatus::NeedsReview, false),
+            "Low audio match—try a different track."
+        );
+        assert_eq!(
+            match_quality_hint(SyncStatus::NeedsReview, true),
+            "Low subtitle match—try a different reference file."
+        );
+        assert_eq!(match_quality_hint(SyncStatus::Success, false), "");
+        assert_eq!(match_quality_hint(SyncStatus::Failed, false), "");
     }
 
     #[test]

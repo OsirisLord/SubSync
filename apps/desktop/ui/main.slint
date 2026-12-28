@@ -104,6 +104,7 @@ component AppButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
     in property <bool> ghost: false;
+    in property <bool> quiet: false;
     in property <bool> enabled: true;
     in property <bool> compact: false;
     in property <bool> show-icon: false;
@@ -130,17 +131,19 @@ component AppButton inherits Rectangle {
         border-radius: root.compact ? Theme.radius-md : Theme.radius-lg;
         border-width: key-area.has-focus
             ? 2px
-            : (root.ghost || !(root.primary && root.enabled) ? 1px : 0px);
+            : (root.quiet || (root.primary && root.enabled) ? 0px : 1px);
         border-color: key-area.has-focus
             ? (root.primary && root.enabled ? Theme.on-primary : Theme.accent)
             : Theme.border-strong;
         background: !root.enabled
-            ? Theme.surface-2
+            ? (root.quiet ? transparent : Theme.surface-2)
             : root.primary
                 ? (touch.pressed ? Theme.primary-pressed : touch.has-hover ? Theme.primary-hover : Theme.primary)
-                : root.ghost
+                : root.quiet
                     ? (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent)
-                    : (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : Theme.surface);
+                    : root.ghost
+                        ? (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : transparent)
+                        : (touch.pressed ? Theme.surface-3 : touch.has-hover ? Theme.surface-2 : Theme.surface);
         // Border colour is intentionally not animated so keyboard focus rings appear instantly.
         animate x, y, width, height, background {
             duration: Theme.motion-fast;
@@ -175,7 +178,13 @@ component AppButton inherits Rectangle {
                 height: 100%;
                 font-size: 0.875rem;
                 font-weight: root.primary ? 600 : 500;
-                color: !root.enabled ? Theme.muted : root.primary ? Theme.on-primary : Theme.text;
+                color: !root.enabled
+                    ? (root.quiet ? Theme.faint : Theme.muted)
+                    : root.primary
+                        ? Theme.on-primary
+                        : root.quiet
+                            ? Theme.muted
+                            : Theme.text;
                 vertical-alignment: center;
                 horizontal-alignment: center;
             }
@@ -856,7 +865,7 @@ export component MainWindow inherits Window {
 
     forward-focus: keys;
 
-    in property <string> version-text: "0.1.4";
+    in property <string> version-text: "0.1.5";
     in property <string> repo-url: "https://github.com/OsirisLord/SubSync";
 
     // Navigation / overlays
@@ -909,7 +918,9 @@ export component MainWindow inherits Window {
     in-out property <string> verify-status: "";
     in-out property <string> drift-preset: "Film speed (23.976 → 25 fps)";
     in-out property <string> drift-status: "";
+    in-out property <string> match-hint: "";
     in-out property <bool> show-timing-help: false;
+    in-out property <bool> show-progress-details: false;
     property <[string]> drift-preset-model: [
         "Film speed (23.976 → 25 fps)",
         "Film speed (25 → 23.976 fps)",
@@ -1066,6 +1077,10 @@ export component MainWindow inherits Window {
     }
     changed flow-state => {
         root.pulse-surface();
+        root.show-progress-details = false;
+        if root.flow-state == FlowState.syncing || root.flow-state == FlowState.done {
+            root.show-sync-advanced = false;
+        }
         if root.flow-state != FlowState.done {
             root.show-timing-help = false;
         }
@@ -1469,7 +1484,9 @@ export component MainWindow inherits Window {
                                             Text {
                                                 text: root.can-fix-issues || root.can-normalize
                                                     ? "Optional cleanup"
-                                                    : "Heads up";
+                                                    : root.scan-warning ? "Heads up"
+                                                    : root.can-undo ? "Cleaned up"
+                                                    : "All set";
                                                 font-size: 0.875rem;
                                                 font-weight: 600;
                                                 color: root.scan-warning ? Theme.warning : Theme.success;
@@ -1504,7 +1521,7 @@ export component MainWindow inherits Window {
                                             if root.can-undo : AppButton {
                                                 label: "Undo";
                                                 compact: true;
-                                                ghost: true;
+                                                quiet: true;
                                                 enabled: !root.is-running;
                                                 clicked => { root.undo-fixes(); }
                                             }
@@ -1539,12 +1556,12 @@ export component MainWindow inherits Window {
                                     clicked => { root.pick-subtitle(); }
                                 }
 
-                                if root.flow-state != FlowState.done : VerticalBox {
+                                if root.flow-state != FlowState.done && root.flow-state != FlowState.syncing : VerticalBox {
                                     padding: 0px;
                                     width: 100%;
                                     spacing: 8px;
                                     AppButton {
-                                        label: root.flow-state == FlowState.syncing ? "Fixing subtitles..." : "Fix subtitles";
+                                        label: "Fix subtitles";
                                         primary: true;
                                         enabled: root.flow-state == FlowState.files_ready
                                             || root.flow-state == FlowState.error;
@@ -1569,13 +1586,13 @@ export component MainWindow inherits Window {
                                 }
 
                                 if root.flow-state == FlowState.syncing : Card {
-                                    height: 136px;
                                     VerticalBox {
-                                        padding: 16px;
-                                        spacing: 12px;
+                                        padding: 14px;
+                                        spacing: 10px;
                                         Text {
-                                            text: root.status-text == "" ? "Fixing subtitles..." : root.status-text;
+                                            text: root.status-text == "" ? "Preparing…" : root.status-text;
                                             font-size: 0.875rem;
+                                            font-weight: 500;
                                             color: Theme.text;
                                             wrap: word-wrap;
                                             line-height-factor: 1.5;
@@ -1585,20 +1602,26 @@ export component MainWindow inherits Window {
                                         }
                                         HorizontalBox {
                                             padding: 0px;
-                                            spacing: 12px;
-                                            Text {
-                                                text: Math.round(root.progress * 100) + "%";
-                                                font-size: 0.8125rem;
-                                                color: Theme.muted;
-                                                vertical-alignment: center;
-                                                horizontal-stretch: 1;
+                                            spacing: 8px;
+                                            DisclosureButton {
+                                                label: root.show-progress-details ? "Hide details" : "Details";
+                                                expanded: root.show-progress-details;
+                                                clicked => { root.show-progress-details = !root.show-progress-details; }
                                             }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
                                             AppButton {
                                                 label: "Cancel";
                                                 compact: true;
                                                 enabled: root.flow-state == FlowState.syncing;
                                                 clicked => { root.cancel-job(); }
                                             }
+                                        }
+                                        if root.show-progress-details : Text {
+                                            text: "Progress: " + Math.round(root.progress * 100) + "%";
+                                            font-size: 0.75rem;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                            line-height-factor: 1.5;
                                         }
                                     }
                                 }
@@ -1729,6 +1752,22 @@ export component MainWindow inherits Window {
                                         if root.show-timing-help : VerticalBox {
                                             padding: 0px;
                                             spacing: 8px;
+                                            if root.match-hint != "" : Rectangle {
+                                                border-radius: Theme.radius-md;
+                                                background: Theme.surface-2;
+                                                VerticalBox {
+                                                    padding: 10px;
+                                                    spacing: 0px;
+                                                    Text {
+                                                        text: root.match-hint;
+                                                        font-size: 0.8125rem;
+                                                        font-weight: 500;
+                                                        color: Theme.warning;
+                                                        wrap: word-wrap;
+                                                        line-height-factor: 1.5;
+                                                    }
+                                                }
+                                            }
                                             Text {
                                                 text: "Choose what sounds closest to what you are seeing.";
                                                 font-size: 0.8125rem;
@@ -1844,7 +1883,7 @@ export component MainWindow inherits Window {
                                             AppButton {
                                                 label: "Fix another file";
                                                 compact: true;
-                                                ghost: true;
+                                                quiet: true;
                                                 enabled: !root.is-running;
                                                 clicked => { root.reset-sync(); }
                                             }
@@ -1885,7 +1924,7 @@ export component MainWindow inherits Window {
                                             AppButton {
                                                 label: "Fix another file";
                                                 compact: true;
-                                                ghost: true;
+                                                quiet: true;
                                                 enabled: !root.is-running;
                                                 clicked => { root.reset-sync(); }
                                             }
