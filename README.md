@@ -57,7 +57,7 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 | 🧹 **Review & fix with Undo** | Catches overlapping lines, broken encoding, and super-short flashes before syncing. |
 | ⏱️ **Nudge & drift repair** | Fine-tune by `±0.5 s` or fix PAL/NTSC frame-rate drift (`23.976 ↔ 25 fps`) in one click. |
 | 🔄 **Built-in safe updates** | Checks for updates, downloads with live progress, verifies the file, and asks before restarting. |
-| 📦 **Zero extra setup** | Works natively on Windows—no Python, no Qt, and no FFmpeg needed for common MP3/AAC/FLAC/WAV/MKV files. |
+| 📦 **Zero extra setup** | Works natively on Windows and no FFmpeg needed for common MP3/AAC/FLAC/WAV/MKV files. |
 
 ## ⬇️ Download for Windows
 
