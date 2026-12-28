@@ -803,17 +803,24 @@ component TitleBar inherits Rectangle {
         width: parent.width - 138px;
         height: parent.height;
         padding-left: 14px;
+        padding-right: 0px;
         padding-top: 0px;
         padding-bottom: 0px;
         spacing: 10px;
-        Image {
-            source: @image-url("assets/logo/subsync-mark.svg");
+        VerticalBox {
+            padding: 0px;
             width: 18px;
-            height: 18px;
-            vertical-alignment: center;
+            height: 100%;
+            alignment: LayoutAlignment.center;
+            Image {
+                source: @image-url("assets/logo/subsync-mark.svg");
+                width: 18px;
+                height: 18px;
+            }
         }
         Text {
             text: "SubSync";
+            height: 100%;
             font-size: 0.8125rem;
             font-weight: 600;
             color: Theme.text;
@@ -1446,19 +1453,19 @@ export component MainWindow inherits Window {
                                     spacing: 8px;
                                     padding: 0px;
                                     FileSlotCard {
-                                        slot-label: "Video / reference";
+                                        slot-label: "Movie or audio";
                                         badge-text: "Ready";
                                         filled: true;
                                         accent-badge: true;
                                         file-name: root.reference-name;
-                                        placeholder: "Choose a video, audio file, or reference subtitle";
+                                        placeholder: "Choose a movie, audio file, or reference subtitle";
                                         icon: @image-url("assets/icons/film.svg");
                                         button-label: "Change";
                                         enabled: !root.is-running;
                                         clicked => { root.pick-reference(); }
                                     }
                                     FileSlotCard {
-                                        slot-label: "Subtitle to fix";
+                                        slot-label: "Subtitle file";
                                         badge-text: root.subtitle-name == ""
                                             ? "Needed"
                                             : root.subtitle-found-auto ? "Auto-matched" : "Ready";
@@ -1544,7 +1551,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 if root.reference-path == "" && root.subtitle-name != "" && root.flow-state != FlowState.done : FileSlotCard {
-                                    slot-label: "Subtitle to fix";
+                                    slot-label: "Subtitle file";
                                     badge-text: "Ready — add video above";
                                     filled: true;
                                     accent-badge: true;
@@ -1683,6 +1690,11 @@ export component MainWindow inherits Window {
                                                     padding: 10px;
                                                     spacing: 2px;
                                                     Text {
+                                                        text: "Sample timing preview";
+                                                        font-size: 0.75rem;
+                                                        color: #FFFFFFB3;
+                                                    }
+                                                    Text {
                                                         text: root.preview-timing;
                                                         font-size: 0.8125rem;
                                                         color: #FFFFFFD9;
@@ -1705,7 +1717,7 @@ export component MainWindow inherits Window {
                                                 padding: 12px;
                                                 spacing: 4px;
                                                 Text {
-                                                    text: "Preview";
+                                                    text: "Sample timing preview";
                                                     font-size: 0.8125rem;
                                                     font-weight: 600;
                                                     color: Theme.muted;

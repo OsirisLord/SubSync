@@ -38,7 +38,7 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 
 ## ⚡ How it works (in 3 steps)
 
-1. **Drop your video** (or your subtitle) onto the SubSync window. SubSync automatically finds a matching subtitle right next to it and shows clear **Video** and **Subtitle** cards.
+1. **Drop your video** (or your subtitle) onto the SubSync window. SubSync automatically finds a matching subtitle right next to it and shows clear **Movie or audio** and **Subtitle file** cards.
 2. **Click `Fix subtitles`.** SubSync lines up the dialogue directly against the audio (or another synced subtitle) and saves a clean copy next to your file.
 3. **Preview & play.** Check the synced first line right in the app—nudge by **±0.5 s** or use **Fix timing** under **Still out of sync?** if it was made for a different frame rate—then press play!
 
@@ -62,7 +62,7 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 
 | What you get | Why it feels effortless |
 | :--- | :--- |
-| 🎬 **Clear Video & Subtitle slots** | Always know which file is ready, which was auto-matched, and what's still missing. |
+| 🎬 **Clear movie & subtitle slots** | Always know which file is ready, which was auto-matched, and what's still missing. |
 | 🛡️ **Safe by default** | Your original subtitle stays untouched; SubSync saves a new `.synced` copy beside it. |
 | 🧹 **Optional cleanup with Undo** | Catches overlapping lines, broken encoding, and super-short flashes before syncing. |
 | ⏱️ **Still out of sync? fixes** | Nudge by `±0.5 s` when everything is shifted, or correct film-speed drift (`23.976 ↔ 25 fps`) when timing gets worse over time. |

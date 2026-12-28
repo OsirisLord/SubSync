@@ -7,10 +7,10 @@ All notable changes to SubSync are listed here. Versions follow
 
 ### What's new
 
-- **Simpler Sync screen:** the drop zone collapses once a video and subtitle are loaded, leaving just the two file slots and the **Fix subtitles** button above the fold.
+- **Simpler Sync screen:** the drop zone collapses once a video and subtitle are loaded, leaving plain **Movie or audio** and **Subtitle file** slots and the **Fix subtitles** button above the fold.
 - **Plain-language syncing:** **Fix subtitles** shows short stage messages (**Extracting audio…**, **Aligning speech…**) with a progress bar; percentages stay tucked inside **Details**.
 - **Optional cleanup before syncing:** the pre-flight card now explains issues in plain language (**Optional cleanup**), offers one **Clean up** button that repairs text and fixes text encoding together, keeps **Details** collapsed by default, and shows **Undo** as a quiet text action after cleanup runs.
-- **Guided recovery when timing still looks off:** the completion screen groups fixes under **Still out of sync?**, explaining when to nudge everything by ±0.5 s versus correcting film-speed drift over time with readable presets and **Fix timing**. Low-confidence matches only show guidance such as **Low audio match—try a different track.** inside that section.
+- **Guided recovery when timing still looks off:** the completion screen clearly labels its **Sample timing preview** and groups fixes under **Still out of sync?**, explaining when to nudge everything by ±0.5 s versus correcting film-speed drift over time with readable presets and **Fix timing**. Low-confidence matches only show guidance such as **Low audio match—try a different track.** inside that section.
 - **Focused navigation and aligned layout:** the sidebar is simplified to Sync, Shift, Convert, Batch, Settings, and About; cards, primary buttons, icons, status pills, cleanup actions, and completion actions now share one consistent grid with reserved scrollbar space, verified at 100% and 125% DPI. **Open folder** is emphasized over the quieter **Fix another file** action, and **Advanced options** collapses after completion to keep the result card clean.
 - **Updated showcase:** README screenshots and feature copy now match the simplified labels and dark theme.
 
