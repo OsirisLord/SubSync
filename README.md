@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OsirisLord/SubSync/releases/latest">
+  <a href="https://subsync-app.pages.dev/download/windows/">
     <img src="https://img.shields.io/badge/Download_for_Windows-Latest_Release-0067C0?style=for-the-badge&logo=windows11&logoColor=white" alt="Download for Windows">
   </a>
 </p>
@@ -23,9 +23,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OsirisLord/SubSync/releases/latest"><strong>⬇️ Download Installer</strong></a> ·
+  <a href="https://subsync-app.pages.dev/download/windows/"><strong>⬇️ Download Installer</strong></a> ·
   <a href="https://github.com/OsirisLord/SubSync/releases">All releases &amp; portable ZIP</a> ·
-  <a href="CHANGELOG.md">What's new</a>
+  <a href="CHANGELOG.md">What's new</a> ·
+  <a href="https://subsync-app.pages.dev/">Official website</a>
 </p>
 
 ---
