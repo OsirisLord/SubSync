@@ -24,5 +24,5 @@ If you use **Azure Trusted Signing** (cloud HSM, no `.pfx` file), swap the `Invo
 
 Recommended mitigation sequence for broad distribution:
 1. Configure Authenticode signing secrets in GitHub Actions.
-2. Submit `OsirisLord.SubSync` to `microsoft/winget-pkgs` (see [`packaging/winget/README.md`](packaging/winget/README.md)). CI generates and self-validates manifests on tags, but no manifest is merged upstream yet, so `winget install` is not available until that happens.
+2. Keep `OsirisLord.SubSync` updated in `microsoft/winget-pkgs` (see [`packaging/winget/README.md`](packaging/winget/README.md)). CI generates and self-validates manifests on every tag, and the package is published in the community repository.
 3. Continue publishing and verifying `.sha256` checksums alongside every release asset.

@@ -74,7 +74,7 @@ Different video cuts, removed intros, ad breaks, and frame-rate mismatches break
 
 - **Recommended — Installer:** Download and install from the **[official Windows download page](https://subsync-app.pages.dev/download/windows/)**, or grab `SubSync-<version>-windows-x64-setup.exe` directly from the **[latest GitHub Release](https://github.com/OsirisLord/SubSync/releases/latest)**. Installs per-user by default with Start Menu shortcuts.
 - **Portable ZIP:** Prefer not to install? Grab `SubSync-<tag>-windows-x64-portable.zip` from **[All Releases](https://github.com/OsirisLord/SubSync/releases)**, extract it anywhere, and run `subsync-desktop.exe`.
-- **WinGet:** Install from the community repository with `winget install --id OsirisLord.SubSync --exact` (currently v0.1.3; see the **[WinGet manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/o/OsirisLord/SubSync)**).
+- **WinGet:** Install from the community repository with `winget install --id OsirisLord.SubSync --exact` (see the **[WinGet manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/o/OsirisLord/SubSync)**).
 
 > **Windows SmartScreen note:** Community builds may show an "unknown publisher" prompt until code-signing secrets are configured. You can always verify the matching `.sha256` file published beside every release download.
 

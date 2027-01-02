@@ -7,6 +7,9 @@ with `winget validate` when `winget.exe` is available on the hosted runner,
 then publishes the YAML files alongside the release assets. Generated manifests use
 WinGet manifest schema `1.12.0` with matching YAML language-server schema headers
 (accepted by `microsoft/winget-pkgs` and compatible with older winget clients).
+The package `OsirisLord.SubSync` is published in
+[`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs/tree/master/manifests/o/OsirisLord/SubSync);
+submit an update PR for each new release.
 
 ## Generate and validate locally
 
@@ -27,7 +30,9 @@ winget validate --manifest dist/winget
 The generated package ID is `OsirisLord.SubSync`. Publishing to the community
 WinGet source requires submitting the generated version directory to
 [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs); a release
-asset alone does not make a package discoverable in WinGet.
+asset alone does not make a package version discoverable in WinGet. The
+existing package manifests use schema `1.28.0`, so match that schema (or the
+latest schema required by validation) when opening an update PR manually.
 
 Install the official manifest creator once:
 
@@ -52,8 +57,8 @@ a GitHub account that can fork and open PRs against `microsoft/winget-pkgs`.
 
 ### Subsequent releases
 
-Once `OsirisLord.SubSync` is accepted into `microsoft/winget-pkgs`, submit
-updates with:
+`OsirisLord.SubSync` is published in `microsoft/winget-pkgs`; submit
+updates for new releases with:
 
 ```powershell
 $version = "0.1.5"

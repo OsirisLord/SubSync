@@ -153,10 +153,11 @@ Signing is **not** currently configured: the repository has no evidence of
 `WINDOWS_SIGN_*` secrets, so releases stay unsigned until the maintainer adds a
 valid certificate. See [`SECURITY.md`](SECURITY.md) for the manual steps.
 
-See [`packaging/winget/README.md`](packaging/winget/README.md) for submitting
-generated manifests to `microsoft/winget-pkgs`. Generating manifests in CI is
-not the same as being listed in WinGet: until the manifest is merged upstream,
-`winget install OsirisLord.SubSync` will not find the package.
+See [`packaging/winget/README.md`](packaging/winget/README.md) for updating
+generated manifests in `microsoft/winget-pkgs`. The package
+`OsirisLord.SubSync` is published in WinGet; submit the generated manifests
+for each new release so `winget install` and `winget upgrade` pick it up
+after the WinGet source index refreshes.
 
 ### Platform scope
 

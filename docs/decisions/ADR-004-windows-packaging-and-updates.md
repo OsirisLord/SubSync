@@ -29,5 +29,6 @@
    `WINDOWS_SIGN_PFX_PASSWORD` repository secrets (currently not configured, so
    published artifacts are unsigned).
 5. WinGet manifests are generated and self-validated in the tag packaging job,
-   but `winget install` is only available after the manifest set is accepted
-   into `microsoft/winget-pkgs`.
+   and `OsirisLord.SubSync` is published in `microsoft/winget-pkgs`. Each new
+   release requires submitting an updated manifest set upstream; `winget
+   install` discoverability follows the WinGet source index refresh.

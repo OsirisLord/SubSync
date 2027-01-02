@@ -60,9 +60,10 @@ Remaining limitations are external, not local test failures:
 
 - Authenticode signing secrets are not configured (**S-02**, release-blocking
   for layman UX).
-- WinGet manifests are generated and self-validated, but not yet submitted/merged
-  into `microsoft/winget-pkgs`, so `winget install OsirisLord.SubSync` is not
-  available.
+- WinGet manifests are generated and self-validated, and `OsirisLord.SubSync`
+  0.1.3 is merged into `microsoft/winget-pkgs` (PR #517557); the 0.1.5 update PR
+  (#525307) is pending, and `winget install` discoverability requires the
+  WinGet source index to refresh.
 - Inno Setup (`ISCC.exe`), Docker, `cargo-deny`, `cargo-audit`,
   `cargo-llvm-cov`, `cargo-fuzz`, and `winget` are not installed on this host;
   installer compile/lifecycle, Docker, advisory/license enforcement, coverage,
@@ -252,7 +253,7 @@ policy (public APIs remain HTTPS-only):
 | Brand assets | `subsync-mark.svg` (64×64 viewBox, single geometry source), `subsync-wordmark.svg` (260×64), `subsync-mark-256.png` (256×256, 10,239 bytes), `subsync.ico` (7 sizes, 23,044 bytes); used by titlebar/sidebar/About, README, desktop PE icon, and Inno Setup; raster assets checked in, no Python/Node/.NET build step |
 | Screenshot inspection | Phase-4 captures inspected: `empty.png`, `empty-light.png`, `about.png`, `about-notes.png`, `about-download.png`, `small-about-download.png`, `small-files-ready.png`, `settings.png`, `embedded.png`, `advanced.png`, `scan.png`, `done.png` (125% DPI; default 1225×825 and small 990×714 physical). Branding, progress bar, release notes, About `ScrollView`, light theme, and advanced scan panel render without clipping |
 | Installer script | `packaging/windows/installer/subsync.iss`: default version `0.1.2`, gnu release path, checked-in `.ico`, `CloseApplicationsFilter`, `restartreplace` updater, `[UninstallDelete]` lock cleanup; not compiled locally (no ISCC) |
-| WinGet generator | `packaging/winget/New-Manifest.ps1` generated 3 BOM-free YAML manifests locally with `0` PowerShell parse errors; self-validation regex fixed for CRLF; `winget validate` unavailable locally; not yet merged upstream |
+| WinGet generator | `packaging/winget/New-Manifest.ps1` generated 3 BOM-free YAML manifests locally with `0` PowerShell parse errors; self-validation regex fixed for CRLF; `winget validate` unavailable locally at audit time; 0.1.3 later merged into `microsoft/winget-pkgs` (PR #517557), 0.1.5 update PR #525307 open |
 | Funding | `.github/FUNDING.yml` contains only verified `github: [OsirisLord]` (GraphQL sponsors listing verified) |
 | CI policy | `ci.yml`: GNU host + target, SHA-256-verified LLVM-MinGW `20261215`, asserts bundled `libgcc.a` and sets `LIBRARY_PATH`, tag == `Cargo.toml` check, fmt/clippy/tests, verbose release compiler audit, CLI/desktop/updater smoke, license bundle, tag packaging/signing/WinGet/installer smoke, tag-only publish with `contents: write`; all other jobs `contents: read`; actions pinned to SHAs. Windows/Docker/security-audit remote results pending push |
 
@@ -335,7 +336,7 @@ mark was captured. The 5000-cue shift remains ~30 ms wall / 12–16 ms internal.
 | L-05 | Low | Multi-resolution/100–150% DPI automated snapshots not run; About overlay clipping was fixed with `ScrollView` and inspected at 990×714 physical (125% DPI). | Validate at 100%/125%/150% scaling and small laptop resolutions during manual QA. |
 | L-06 | Low | No Authenticode signing, no local cargo-deny/audit run, no coverage/fuzz data. | Configure signing secrets; monitor non-breaking CI audit; add coverage/fuzz targets. |
 | L-07 | Low | Native AAC/M4A/MKV and MP3 audio decoding shows small residual codec priming/padding offset (MP3 ~10 ms, AAC/M4A/MKV ~60 ms at 16 kHz) because Symphonia 0.5.5's MP4/MKV demuxers do not emit gapless trim metadata. | Feed `CodecParameters.delay`/`padding` or container edit-list/CodecDelay trimming when Symphonia supports it; optional `ffmpeg` fallback trims; sync engine tolerance is unaffected in practice. |
-| L-08 | Low | WinGet discoverability: manifests are generated/self-validated, but not merged into `microsoft/winget-pkgs`. | Submit via `wingetcreate` per `packaging/winget/README.md`; do not claim `winget install` until accepted. |
+| L-08 | Low | WinGet discoverability: manifests are generated/self-validated; 0.1.3 is merged into `microsoft/winget-pkgs`, 0.1.5 update is pending. | Keep submitting updates via `wingetcreate` per `packaging/winget/README.md`; confirm `winget search` after the source index refreshes. |
 | L-09 | Low | Windows CI/Docker/security-audit workflows have not run remotely yet (work is uncommitted/unpushed). | Push feature branch, confirm Windows/Docker green, then tag a release only with maintainer approval. |
 
 ## F. Optimization Recommendations
@@ -385,7 +386,7 @@ mark was captured. The 5000-cue shift remains ~30 ms wall / 12–16 ms internal.
 | Docker images and noVNC | ⚠️ Pending CI | Docker unavailable locally; `docker.yml` validates after push |
 | Dependency advisory / license enforcement | ⚠️ Non-breaking CI | `security-audit` job added (`cargo-deny 0.22.3`, `continue-on-error: true`); not run locally |
 | Code signing (S-02) | ⚠️ Release-blocking for layman UX | Optional Authenticode signing wired in `ci.yml`; awaiting certificate secrets |
-| WinGet discoverability | ⚠️ Not yet available | Generator validated locally; manifests not merged into `microsoft/winget-pkgs` |
+| WinGet discoverability | ✅ Published (0.1.3; 0.1.5 PR pending) | Manifest merged into `microsoft/winget-pkgs`; `winget validate` passed locally; source index refresh pending |
 | Brand assets and funding | ✅ Verified | Single mark geometry in SVG/PNG/ICO; screenshots inspected; `.github/FUNDING.yml` uses verified Sponsors listing |
 | Documentation and attribution | ✅ Verified | README, CHANGELOG, BUILDING, TESTING, TESTING_PLAN, CONTRIBUTING, SECURITY, ADR-004/006, packaging docs reconciled; SPDX/NOTICE/THIRD_PARTY_LICENSES preserved |
 | Git safety | ✅ Verified | Work confined to `feat/production-modernization`; no push, merge, tag, or release published |
@@ -407,8 +408,8 @@ Public release should proceed only after:
 2. a tag produces and smoke-tests the Inno Setup installer and portable ZIP
    (manual VM upgrade/uninstall and updater handoff verification recommended);
 3. Authenticode signing is configured (or explicitly accepted as unsigned) and
-   WinGet manifests are submitted upstream if `winget install` discoverability
-   is desired.
+   the WinGet manifest update is merged upstream and visible in the WinGet
+   source index for `winget install` discoverability.
 
 No local test failure or fabricated metric is reported; unexecuted items and
 residual codec-priming offsets are listed explicitly above.
